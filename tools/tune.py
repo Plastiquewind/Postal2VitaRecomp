@@ -64,6 +64,7 @@ def replaced():
 HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects.c
          (b"L_98477CE0:", b"scene_walk"), (b"L_984755DF:", b"scene_room"),               # vita/host/scene_walk.c
          (b"L_9840C1D2:", b"quiet_ticks"), (b"L_9840C222:", b"quiet_later"),             # vita/host/far_ticks.c
+         (b"L_983EA78A:", b"zone_distances"),          # vita/host/fast_load.c
          (b"L_98AF54D2:", b"sound_film"))              # vita/host/sound_actors.c
 
 # The elements of ALAudio.dll's lists: its update of the voices asks for one through these about 70 times a voice. Written out where they are called.

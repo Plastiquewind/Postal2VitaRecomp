@@ -282,7 +282,6 @@ int main(void)
     splash_show(FOLDER "game/System/Postal2Splash.bmp");
     screen_size(FOLDER "save/System/Postal2.ini");
     gpu_make_shaders();
-    files_init(FOLDER "game", FOLDER "save");
     /* args.txt: more words for the command line, such as a map's name. */
     char *more = (char *)host_read_file(FOLDER "args.txt", &size);
     if (more) {
@@ -295,5 +294,6 @@ int main(void)
     strcat(line, " -lazy -norunaway");
     guest_command_line = line;
     host_log("command line: %s\n", line);
+    files_init(FOLDER "game", FOLDER "save", line);
     host_exit(boot(FOLDER "system"));
 }

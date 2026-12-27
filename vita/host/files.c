@@ -15,13 +15,22 @@
 static char game_root[256], data_root[256];
 char guest_directory[260] = ROOT "System\\";
 
-void files_init(const char *game, const char *data)
+/* A start straight into a level needs other files than one into the menu, so each kind has its own list for reading ahead.
+ * The game takes a level only as the first word after its own name. */
+static int starts_in_level(const char *line)
+{
+    const char *word = strchr(line, ' ');
+    if (word) word += strspn(word, " ");
+    return word && *word && *word != '-';
+}
+
+void files_init(const char *game, const char *data, const char *line)
 {
     snprintf(game_root, sizeof game_root, "%s", game);
     snprintf(data_root, sizeof data_root, "%s", data);
     mkdir(data_root, 0777);
     char list[300];
-    snprintf(list, sizeof list, "%s/start.list", data_root);
+    snprintf(list, sizeof list, "%s/%s", data_root, starts_in_level(line) ? "level.list" : "start.list");
     blocks_start(game_root, list);
 }
 

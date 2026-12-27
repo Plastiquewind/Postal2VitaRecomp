@@ -77,7 +77,7 @@ int guest_wformat(wchar16 *to, size_t capacity, const wchar16 *format, uint32_t 
 #define NARROW(variable, i) char variable[600]; w_narrow(variable, ARGP(wchar16, i), sizeof variable)
 
 /* ---- files (files.c). Paths are Windows paths; the game's folder is only read, changes go to the data folder. */
-void files_init(const char *game, const char *data);
+void files_init(const char *game, const char *data, const char *line);     /* line: the command line */
 void threads_line(void);                    /* logs whose turn it is */
 void files_line(const char *when);        /* logs what reading took so far */
 void files_finish(void);                   /* closes everything */

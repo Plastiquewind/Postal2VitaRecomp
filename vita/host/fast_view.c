@@ -97,7 +97,8 @@ void __wrap_sub_9845BD30(void)
 /* ----------------------------------------------------------- points in volumes */
 /* AVolume::Encompasses(point): whether a point lies in a volume. Whenever a character moves, the game asks this of the
  * volumes around, and each time it made the volume's matrix anew and led each plane of its tree through it. Volumes
- * hardly ever move, so their planes in the world are kept here. */
+ * hardly ever move, so their planes in the world are kept here. When a level starts, the game asks it of every volume for
+ * every actor, so all volumes of a level must fit: suburbs-3 has 480 with 4,086 nodes. */
 #define BRUSH 0x158u                        /* the volume: its model, place, rotation, pivot */
 #define LOCATION 0xE0u
 #define PIVOT 0x16Cu
@@ -114,11 +115,13 @@ void __wrap_sub_9845BD30(void)
 #define NODE_FLAGS 0x6Fu
 #define NOT_SOLID 0x21u
 #define PLANE_BY_ORTHO 0x9886BB10u          /* Engine's import: FPlane::TransformPlaneByOrtho */
-#define ROOM 8192u
+#define ROOM 16384u                         /* nodes */
+#define KNOWN 1024u                         /* volumes, a power of 2 */
+#define NEAR 32u                            /* places where a volume can be, from the one its address gives */
 
 typedef struct { float plane[4]; int32_t child[2]; uint32_t solid; } node;
 typedef struct { uint32_t volume, model, nodes, count, place[9], first[4], last[4]; } volume_key;
-static struct { volume_key key; const node *tree; } known[256];
+static struct { volume_key key; const node *tree; } known[KNOWN];
 static node room[ROOM];
 static uint32_t room_used;
 
@@ -129,10 +132,16 @@ static const node *tree_of(uint32_t volume, uint32_t model)
     memcpy(key.place + 6, GPTR(volume + PIVOT), 12);
     memcpy(key.first, GPTR(key.nodes), 16);             /* another level may have a volume at the same address */
     memcpy(key.last, GPTR(key.nodes + (key.count - 1) * NODE_SIZE), 16);
-    const uint32_t slot = (volume * 0x9E3779B1u) >> 24;
-    if (known[slot].tree && !memcmp(&known[slot].key, &key, sizeof key)) return known[slot].tree;
+    const uint32_t first = (volume * 0x9E3779B1u) >> 22;
+    uint32_t slot = first, tries = 0;
+    while (tries < NEAR && known[slot].tree && known[slot].key.volume != volume) { slot = (slot + 1) & (KNOWN - 1); ++tries; }
+    if (tries < NEAR && known[slot].tree && !memcmp(&known[slot].key, &key, sizeof key)) return known[slot].tree;
     if (key.count > ROOM / 4) return NULL;
-    if (room_used + key.count > ROOM) {
+    if (tries == NEAR || room_used + key.count > ROOM) {        /* full, mostly of volumes of earlier levels: starts again */
+#ifdef FAST_VIEW_CHECK
+        host_log("CHECK volumes: all forgotten, with %u nodes\n", (unsigned)room_used);
+#endif
+        slot = first;
         memset(known, 0, sizeof known);
         room_used = 0;
     }

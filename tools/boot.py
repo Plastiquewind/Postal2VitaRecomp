@@ -166,7 +166,7 @@ def main():
         shutil.rmtree(RUN)
     (RUN / "System").mkdir(parents=True, exist_ok=True)
     if os.environ.get("P2_LIST"):           # what an earlier run wrote for reading ahead
-        shutil.copy(os.environ["P2_LIST"], RUN / "start.list")
+        shutil.copy(os.environ["P2_LIST"], RUN / ("level.list" if args.arguments else "start.list"))
     (RUN / "System/Postal2.ini").write_bytes(settings(args.draw))
     (RUN / "System/User.ini").write_bytes(user_settings())
     if args.travel:

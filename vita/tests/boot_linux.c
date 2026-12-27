@@ -119,7 +119,7 @@ int main(int argc, char **argv)
     sigaltstack(&stack, NULL);
     const int signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTERM};
     for (unsigned i = 0; i < sizeof signals / sizeof *signals; ++i) sigaction(signals[i], &action, NULL);
-    files_init(argv[2], argv[3]);
+    files_init(argv[2], argv[3], argc > 4 ? argv[4] : "");
     start_samples();
     if (argc > 4) guest_command_line = argv[4];
     host_exit(boot(argv[1]));

@@ -2,7 +2,8 @@
  * loader's Serialize, which sets up an exception frame and calls that of the open file, which copies from its buffer.
  * When the bytes are in the buffer, one copy does the same. The search for unused objects goes the same way through
  * all of them, to a Serialize that does nothing. Everything else goes on to the game's functions.
- * The linker leads all calls here (--wrap, in tools/vita_build.py and tools/boot.py). */
+ * The linker leads all calls here (--wrap, in tools/vita_build.py and tools/boot.py).
+ * zone_distances is called from the translated code (HOOKS in tools/tune.py). */
 #include "shim.h"
 #include "second_core.h"
 
@@ -101,4 +102,59 @@ void __wrap_sub_9806C8F0(void)
     MEM32(reader + READER_AT) = at + (uint32_t)(p - from);
     g_eax = archive;
     g_esp += 4;
+}
+
+/* UGameEngine::LoadMap finds how many zones lie between each two of the 256. It starts from the zones that see each other, and
+ * in each of 255 rounds a zone comes to reach what the zones it reaches do. All rounds are done, though mostly nothing changes
+ * after a few. Once a round leaves the reached zones as they were, the later ones change nothing either, so they are left out.
+ * Called before each round with its number in ecx; 256 ends the loop. What the loop leaves in its own variables is not used after it.
+ * With P2_SCENE_CHECK_BUILD the original does all rounds, and the distances are compared. */
+#define ZONES 256u
+typedef struct { uint32_t reached[ZONES][ZONES / 32]; } zone_sets;
+
+static uint32_t find_distances(const zone_sets *seen, uint8_t *distances)
+{
+    static zone_sets sets[2];
+    zone_sets *now = &sets[0], *next = &sets[1];
+    *now = *seen;
+    uint32_t round = 1;
+    for (; round < ZONES; ++round) {
+        memset(next, 0, sizeof *next);
+        for (uint32_t from = 0; from < ZONES; ++from)
+            for (uint32_t word = 0; word < ZONES / 32; ++word)
+                for (uint32_t left = now->reached[from][word]; left; left &= left - 1) {
+                    const uint32_t to = 32 * word + (uint32_t)__builtin_ctz(left);
+                    uint8_t *distance = &distances[from * ZONES + to];
+                    if (*distance > round) *distance = (uint8_t)round;
+                    for (uint32_t i = 0; i < ZONES / 32; ++i) next->reached[from][i] |= now->reached[to][i];
+                }
+        if (!memcmp(now, next, sizeof *now)) break;
+        zone_sets *other = now;
+        now = next;
+        next = other;
+    }
+    return round;
+}
+
+void zone_distances(void);
+void zone_distances(void)
+{
+    const uint32_t ebp = g_ebp, level = MEM32(MEM32(ebp - 0x565Cu) + 0x110u);
+    uint8_t *distances = (uint8_t *)GPTR(level + 0x114u);
+#ifdef P2_SCENE_CHECK_BUILD
+    static uint8_t expected[ZONES * ZONES];
+    if (g_ecx == 1) {
+        memcpy(expected, distances, sizeof expected);
+        const uint32_t rounds = find_distances((const zone_sets *)GPTR(ebp - 0x3614u), expected);
+        host_log("CHECK zone distances: %u rounds\n", (unsigned)rounds);
+    } else if (g_ecx == ZONES) {
+        uint32_t wrong = 0, near = 0;
+        for (uint32_t i = 0; i < sizeof expected; ++i) { wrong += expected[i] != distances[i]; near += distances[i] != 0 && distances[i] != 255; }
+        host_log("CHECK zone distances: %u wrong of %u, %u between zones that reach each other\n", (unsigned)wrong, (unsigned)sizeof expected, (unsigned)near);
+    }
+#else
+    if (g_ecx != 1) return;
+    find_distances((const zone_sets *)GPTR(ebp - 0x3614u), distances);
+    g_ecx = ZONES;
+#endif
 }

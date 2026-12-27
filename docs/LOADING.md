@@ -17,7 +17,23 @@ On the PC the start went from 33 s (with only the first and third change, and th
 
 The list is the same for each start with the same game files. Only a start that needed much that is not in it (over 5 %) writes a new
 one, as does a damaged list. The list never decides what the game gets, only what is read early: with `P2_VERIFY=1` the PC build compares
-each block with the file (45,000 blocks, none wrong). A start straight into a level (`args.txt`) replaces the list.
+each block with the file (45,000 blocks, none wrong). A start straight into a level (`args.txt`) needs other files and has a list of its own (`save/level.list`). Until 27 December both
+kinds shared one: the first start into the menu after a level read about 4,300 blocks itself instead of about 370, and the other way round 11,800 instead of 640.
+
+## Volumes and zones (27 December, after run 48)
+
+In the logs of run 48 a start straight into `suburbs-3` shows its first frame after 122 to 132 s. Waiting for files and looking for them is about 15 s of
+that. Call stacks sampled on the PC named two pieces of work that can be left out:
+
+- **Volumes.** When a level starts, the game asks for every actor in which volumes it lies. `fast_view.c` keeps the planes of the volumes, but had 256
+  places, one for each volume, and `suburbs-3` has 480 volumes: they pushed each other out, over 850,000 times. Now there are 1,024 places and room for
+  16,384 nodes, 0.3 MB more memory.
+- **Zones.** `LoadMap` works out how many zones lie between each two in 255 rounds. In four levels nothing changed after 4 to 6 (1 for `Entry`).
+  `zone_distances` in `fast_load.c` stops there.
+
+A start into `suburbs-3` until its 60th frame takes 17 % less processor time on the PC with both (one run each, side by side). Compared with the original in
+`suburbs-3`, `Hospital`, `ToraBora` and `library1` (`tools/scene_check.py` for the zones, `FAST_VIEW_CHECK` for the volumes): 3.4 million questions about
+volumes and all distances, none wrong. Not measured on the Vita yet.
 
 ## The splash picture
 
