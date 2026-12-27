@@ -79,6 +79,7 @@ void host_trace(void)
 
 _Noreturn static void leave(int code)
 {
+    host_log_waits = 0;
     host_log_sync();
     files_finish();                         /* a file left open would lose what was written last */
     sceKernelExitProcess(code);
@@ -88,6 +89,7 @@ _Noreturn static void leave(int code)
 _Noreturn void void_lift_trap(uint32_t address, const char *what)
 {
     uint32_t here;
+    host_log_waits = 0;
     host_log("TRAP %08X %s\n", (unsigned)address, what);
     report(0, ADDRESS(__builtin_return_address(0)), ADDRESS(&here));
     leave(9);
@@ -105,13 +107,14 @@ static void on_fault(KuKernelExceptionContext *c)
     static volatile int again;
     if (again++) leave(7);
     const SceUInt32 *r = &c->r0;
+    host_log_waits = 0;                     /* from here on each line goes to the card at once */
     host_log("FAULT type %u, status %08X, at address %08X\n", (unsigned)c->exceptionType, (unsigned)c->FSR, (unsigned)c->FAR);
     for (int i = 0; i < 13; ++i) host_log("r%d %08X%s", i, (unsigned)r[i], i == 12 ? "\n" : " ");
     report(c->pc, c->lr, c->sp);
     leave(8);
 }
 
-/* Runs beside the game. Keeps the console awake: it goes to standby after minutes without a button, and loading takes that
+/* Runs beside the game, and writes its log to the card. Keeps the console awake: it goes to standby after minutes without a button, and loading takes that
  * long. Every ten seconds the log gets the time by the clock and by the process, which stands still in standby. */
 static volatile uint32_t frames_shown;
 extern int gpu_picture_wanted;            /* gxm.c */
@@ -158,6 +161,7 @@ static int pauses(SceSize size, void *arguments)
 static int watch(SceSize size, void *arguments)
 {
     (void)size; (void)arguments;
+    host_log_waits = 1;
     for (uint32_t n = 0;; ++n) {
         sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
         sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_OLED_OFF);

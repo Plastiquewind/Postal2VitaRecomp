@@ -556,7 +556,7 @@ by the watching thread only. All three are done in run 45, see below.
 
 - **`vita/host/dead_actors.c`** clears references to dead actors by lists of the places where each class keeps them, and looks what is held there up among the dead without touching the objects.
 - **`vita/host/near_actors.c`** keeps the actors that can be found by place in one table, with the cells they entered and a number that grows with each entry, which gives the order of the original's answers.
-- The log is put through to the card by the watching thread. Writing a line still takes some 9 ms on the thread that writes it; five of them come every ten seconds.
+- The log is put through to the card by the watching thread. Writing a line still took some 9 ms on the thread that writes it, five of them every ten seconds, until run 46.
 
 | on the Vita, `run45t` against `run45n` and `run45q` | before | now |
 |---|---|---|
@@ -575,6 +575,26 @@ makes up an object for each class with nothing but dead references in it, and li
 **The cause of the crash in run 41** showed up on the way. An actor that leaves the lists looks into the cells that its present size and place give. If those are not the ones it entered, links to it stay, and point
 at freed memory once it is dead. The table knows the cells it entered, and the count of links tells whether any are left; they are taken out on the spot, with a line `STALE ... left N links behind`. That
 happened three times in about three minutes of timed fighting on the Vita (police), and on the PC to a passer-by and a projector.
+
+## Line checks, the log's stutter and the flash of guns (run 46)
+
+- **`vita/host/line_actors.c`** does by hand the walk through the cells that a line meets, and remembers the box around each static mesh in the level. A line that passes the box by is answered at once; before, a line with extent made a table of all the mesh's triangles first.
+- **`sub_984026B0` in `vita/host/line_checks.c`** remembers whether a lamp is in sight of a figure (4,096 answers). A line that was clear or blocked is asked again only when its ends move.
+- **The log** is written by the watching thread only (`platform_vita.c`). The game's own thread used to write its lines every ten seconds, and waited each time the card was busy.
+- **`vita/host/short_particles.c`** repairs the missing flash at the barrel of a gun, see the head of that file: particles that live shorter than a frame were gone before they were drawn.
+
+| on the Vita, one fight each, `run46t` against `run46u` | before | now |
+|---|---|---|
+| line checks against static meshes, a frame while shooting | 3.2 to 5.2 ms | 1.4 to 2.1 ms |
+| the walk to the actors on a line, with what it asks | 5.2 to 7.6 ms | 2.8 to 3.4 ms |
+| lamps in sight, a frame | 3.6 to 9.7 ms | 1.0 to 1.9 ms |
+| log lines, in the slow frames that had any | mostly 35 to 65 ms, at most 283 | 0 ms (`run46v`) |
+
+The two fights are not the same fight, so the frame times are only a rough comparison: 91 to 188 ms before, 68 to 167 now. Single checks against a static mesh that the line does come near still take up to 50 ms in one frame.
+
+Checked on the PC in fights in `suburbs-3`, `EastMall`, `parade` and `Industry`: actors on a line, static meshes, lamps, the level's tree and the first actor hit were compared with the original, 0 wrong.
+
+**Long frames in the user's own walk** (measuring build, about two minutes, 40 slow frames): 14 had the log's stutter. The rest are new sounds and effects at a shot or a change of weapon (30 to 100 ms), textures on their way to the screen (`Viewport::Unlock`, 20 to 100 ms), and the clean-up of dead actors (45 ms, once in half a minute or more). Those are still there.
 
 ## Saving a game
 

@@ -45,6 +45,9 @@ int phases_go(const char *text)
 #undef __wrap_sub_983FB9C0
 #undef __wrap_sub_98459420
 #undef __wrap_sub_983FD680
+#undef __wrap_sub_984026B0
+#undef __wrap_sub_984B71B0
+#undef __wrap_sub_983A6E80
 
 #define FNAME_NEW 0x98002653u                   /* FName::FName(text, how) */
 #define FIND_FUNCTION 0x98001FAFu               /* UObject::FindFunctionChecked(name, global) */
@@ -160,7 +163,11 @@ void phases_install(void) {}
     X(sub_983BA720, "AActor::UpdateAnimation") \
     X(sub_983FEFE0, "MoveActor") \
     X(sub_983FE2D0, "FarMoveActor") \
-    X(sub_984026B0, "SingleLineCheck") \
+    X(sub_984DC890, "line: terrain") \
+    X(sub_9837E690, "line: mesh instance") \
+    X(sub_9849C570, "line: skeletal mesh") \
+    X(sub_984F2980, "line: model") \
+    X(sub_98451000, "line: cylinder") \
     X(sub_984010B0, "MultiPointCheck") \
     X(sub_983A69F0, "encroachment check") \
     X(sub_9847A4C0, "findPathToward") \
@@ -193,6 +200,9 @@ void phases_install(void) {}
 /* these have a cover of our own already, which vita_build.py renames to own_... */
 #define OWN(X) \
     X(sub_984003C0, "MultiLineCheck") \
+    X(sub_983A6E80, "line: actors") \
+    X(sub_984B71B0, "line: static mesh") \
+    X(sub_984026B0, "SingleLineCheck") \
     X(sub_983A7C60, "search for actors near") \
     X(sub_984705D0, "own: 705D0") \
     X(sub_984F25A0, "own: F25A0") \
@@ -295,8 +305,25 @@ static void near_took(uint32_t from, float radius, uint32_t list, uint32_t us)
     near[i].from = from; near[i].radius = radius; ++near[i].calls; near[i].us += us; near[i].cells = side * side * side;
     for (uint32_t n = 0; list && n < 10000; ++n, list = MEM32(list)) ++near[i].found;
 }
+/* Line checks, by flags, extent, and the script the engine called last. */
+static struct { uint32_t from, flags, calls, most; int wide; double length; uint64_t us; } line[96];
+static void line_took(uint32_t from, uint32_t flags, int wide, float length, uint32_t us)
+{
+    int i = 0;
+    while (i < 96 && line[i].calls && (line[i].from != from || line[i].flags != flags || line[i].wide != wide)) ++i;
+    if (i == 96) return;
+    line[i].from = from; line[i].flags = flags; line[i].wide = wide; ++line[i].calls; line[i].us += us; line[i].length += length;
+    if (us > line[i].most) line[i].most = us;
+}
 static void frame_report(void)
 {
+    for (int i = 0; on && i < 96; ++i) if (line[i].us >= 15000) {
+        char who[64] = "none", of[64] = "";
+        if (line[i].from) { object_name(who, line[i].from); if (OWNER(line[i].from)) object_name(of, OWNER(line[i].from)); }
+        host_log("  LINES %s.%s flags %X, %s: %u calls, %u us each, at most %u, length %u\n", of, who, (unsigned)line[i].flags, line[i].wide ? "wide" : "thin", (unsigned)line[i].calls,
+                 (unsigned)(line[i].us / line[i].calls), (unsigned)line[i].most, (unsigned)(line[i].length / line[i].calls));
+    }
+    memset(line, 0, sizeof line);
     for (int i = 0; on && i < 64; ++i) if (near[i].us >= 5000)
         { char who[64] = "none"; if (near[i].from) object_name(who, near[i].from); host_log("  NEAR radius %.0f for %s: %u calls, %u us each, about %u cells, %u found\n", (double)near[i].radius, who, (unsigned)near[i].calls,
                  (unsigned)(near[i].us / near[i].calls), (unsigned)near[i].cells, (unsigned)(near[i].found / near[i].calls)); }
@@ -425,6 +452,11 @@ static void run(int part, recomp_func_t original)
     const int before = root;
     const int nearby = part == PART_sub_983A7C60;
     const uint32_t asked = current_function;
+    const int lines = part == PART_sub_984003C0;
+    const uint32_t line_flags = lines ? ARG(11) : 0;
+    const int line_wide = lines && (MEMF(g_esp + 32) != 0 || MEMF(g_esp + 36) != 0 || MEMF(g_esp + 40) != 0);
+    float line_length = 0;
+    if (lines) { for (int i = 0; i < 3; ++i) { const float d = MEMF(g_esp + 8 + 4 * i) - MEMF(g_esp + 20 + 4 * i); line_length += d * d; } line_length = sqrtf(line_length); }
     const float radius = nearby ? MEMF(g_esp + 20) : 0;
     const uint32_t function = part == PART_sub_98056D80 ? ARG(0) : 0;
     if (part == PART_sub_983E3DE0) root = DRAWING;
@@ -441,6 +473,7 @@ static void run(int part, recomp_func_t original)
     const uint64_t now = host_ticks_us();
     if (part == PART_sub_984774B0) step(0, now);
     const uint64_t took = now - stack[--depth].began;
+    if (lines) line_took(asked, line_flags, line_wide, line_length, (uint32_t)took);
     if (nearby) near_took(asked, radius, g_eax, (uint32_t)took);
     open[part] = 0;
     if (function) { script_took(function, took); frame_script(function, took); }

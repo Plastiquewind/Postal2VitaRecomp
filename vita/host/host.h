@@ -7,6 +7,7 @@
 
 /* ---- platform (platform_linux.c for tests on a PC, platform_vita.c) */
 void host_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
+extern int host_log_waits;                     /* lines wait in memory for the next host_log_sync (Vita) */
 void host_log_sync(void);                      /* writes the log through to the card (Vita) */
 uint64_t host_ticks_us(void);
 /* Memory at exactly this address, readable and writable, zeroed. 0 on success. */

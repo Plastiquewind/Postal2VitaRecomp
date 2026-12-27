@@ -292,6 +292,73 @@ void __wrap_sub_984F25A0(void)
 #endif
 }
 
+/* ------------------------------------------------------------ is a lamp in sight */
+/* ULevel::SingleLineCheck(result, source, end, start, flags, extent) as drawing asks it: for each figure and each lamp near it (98476FF0), whether the
+ * level lies between them, 180 to 620 times a frame in a fight. Only the level's own walls count there (flags 304), and they never change, so the answer to
+ * the same two points is kept. For others the tree is walked at once; only when something is in the way the original has to tell where. */
+#define SINGLE_FLAGS 0x304u
+#define OUTSIDE_ALL 0x108u                  /* of a model: whether the space without walls is open */
+typedef struct { point end, start; uint32_t model, loads, clear; answer a; } sight;
+#define SIGHTS 4096u
+static sight sights[SIGHTS];
+
+void __real_sub_984026B0(void);
+void __wrap_sub_984026B0(void);
+void __wrap_sub_984026B0(void)
+{
+    const uint32_t level = g_ecx, result = ARG(0), esp = g_esp + 4 + 0x20;
+    const uint32_t info = MEM32(MEM32(level + ACTORS));
+    if ((ARG(4) & ~0x400u) != SINGLE_FLAGS || (MEM32(level + FLAGS) & 2) || !info || MEMF(g_esp + 24) != 0.0f || MEMF(g_esp + 28) != 0.0f || MEMF(g_esp + 32) != 0.0f ||
+        MEM32(level + SHOWS_LINES) || MEM32(level + SHOWS_BOXES)) { __real_sub_984026B0(); return; }
+    uint32_t owner = ARG(1);
+    while (owner && owner != info) owner = MEM32(owner + 0x74);
+    const uint32_t model = MEM32(MEM32(info + 0x84) + MODEL);
+    if (owner || !MEM32(model + NODES + 4)) { __real_sub_984026B0(); return; }
+    point end, start;
+    memcpy(&end, GPTR(ARG(2)), 12);
+    memcpy(&start, GPTR(ARG(3)), 12);
+    uint32_t words[6], at = 0;
+    memcpy(words, &end, 12); memcpy(words + 3, &start, 12);
+    for (int i = 0; i < 6; ++i) at = (at ^ words[i]) * 0x9E3779B1u, at ^= at >> 15;
+    sight *s = &sights[at & (SIGHTS - 1)];
+    const int known = !memcmp(&s->end, &end, 12) && !memcmp(&s->start, &start, 12) && s->model == model && s->loads == host_level_loads;
+    int clear = known && s->clear;
+    if (!known) {
+        answer scratch;
+        const walk w = {.result = ADDRESS(&scratch), .model = model, .flags = 0, .nodes = (const node *)GPTR(MEM32(model + NODES))};
+        const uint32_t before = MEM32(NOT_SOLID_HIT);
+        MEM32(NOT_SOLID_HIT) = 0;
+        clear = follow(&w, 0, 0, end, start, MEM32(model + OUTSIDE_ALL)) != 0;
+        MEM32(NOT_SOLID_HIT) = before;
+    }
+#ifdef LINE_CHECK_CHECK
+    static uint32_t looked, off, remembered;
+    const int full = known;
+    answer mine = s->a;
+    __real_sub_984026B0();
+    int same = !(clear || full) || (g_eax != 0) == clear;     /* a hit that was not known is left to the original: hits on the sky do not count */
+    if (same && full && !clear) same = !memcmp(&mine.actor, GPTR(result + 4), sizeof mine - 4);
+    remembered += (uint32_t)known;
+    if (!same && ++off <= 5) host_log("LINE SIGHT differs\n");
+    if (!(++looked % 5000)) host_log("LINE CHECK SIGHT: %u compared, %u wrong, %u of them remembered\n", (unsigned)looked, (unsigned)off, (unsigned)remembered);
+#else
+    if (clear) {
+        MEMF(result + 0x24) = 1.0f;
+        MEM32(result + 4) = 0;
+        g_eax = 1;
+        g_esp = esp;
+    } else if (known) {
+        memcpy(GPTR(result), &s->a, sizeof s->a);
+        g_eax = 0;
+        g_esp = esp;
+        return;
+    } else __real_sub_984026B0();
+#endif
+    if (known) return;
+    s->end = end; s->start = start; s->model = model; s->loads = host_level_loads; s->clear = g_eax != 0;
+    if (!s->clear) memcpy(&s->a, GPTR(result), sizeof s->a);
+}
+
 /* ------------------------------------------------------------ terrain */
 /* ATerrainInfo::LineCheckWithQuad(x, y, result, end, start, extent, flag) looks for the line in the two triangles of a
  * square, some 900 instructions, and a long line passes over dozens of squares. A line without extent that stays above or
