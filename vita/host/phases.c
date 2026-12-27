@@ -281,6 +281,17 @@ static void frame_script(uint32_t function, uint64_t us)
     if (i == this_frame.scripts) { ++this_frame.scripts; this_frame.script[i].function = function; }
     ++this_frame.script[i].calls; this_frame.script[i].us += (uint32_t)us;
 }
+/* The functions of the last level's scripts may be gone after a level load, and their names cannot be asked for. */
+extern uint32_t host_level_loads;           /* level_change.c */
+static void forget_scripts(void)
+{
+    static uint32_t loads;
+    if (loads == host_level_loads) return;
+    loads = host_level_loads;
+    memset(scripts, 0, sizeof scripts);
+    memset(slowest, 0, sizeof slowest);
+    this_frame.scripts = 0;
+}
 static void frame_done(void)
 {
     const uint64_t now = host_ticks_us();
@@ -414,6 +425,7 @@ static void new_frame(void)
 {
     if (!since) clear();
     trial_frame();
+    forget_scripts();
     frame_done();
     phases_fight();
     if (place_waits) {
