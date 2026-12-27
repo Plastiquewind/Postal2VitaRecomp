@@ -4,7 +4,7 @@ A native port of POSTAL 2 (Steam PC build, app id 223470) to the PS Vita by stat
 translated to C, compiled for the Vita's ARM processor, and linked with a host that stands in for Windows and Direct3D 8. No emulator runs on the console.
 Players bring their own copy of the game; none of its files, and nothing translated from them, is in this repository.
 
-Work in progress, not ready for players. The levels run, with sound left out so far. Quiet places take about 45 to 65 ms a frame, fights over 100 ms (see `docs/SPEED.md`).
+Work in progress, not ready for players. The levels run, with sound left out so far. Quiet places take about 45 to 65 ms a frame, fights roughly 75 to 120 ms (see `docs/SPEED.md`).
 
 ## What is here
 

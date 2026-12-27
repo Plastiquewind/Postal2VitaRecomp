@@ -564,17 +564,17 @@ by the watching thread only. All three are done in run 45, see below.
 | search, radius 2,048 | 12 to 14 ms | 0.8 to 0.9 ms |
 | searches, a frame on average while shooting | 12 to 20 ms | 0.4 to 1.3 ms |
 | `DudePlayer.Fire`, one shot, in the slowest frames | 84 to 169 ms | 26 to 74 ms |
-| stretches of 150 frames with steady shooting, timed | 114 to 145 ms a frame | 89 to 117 ms |
+| stretches of 150 frames with at least one shot in ten frames, timed | 114 to 145 ms a frame | 76 to 117 ms |
 | frames over 200 ms in those | 11 to 28 | 0 to 3 |
 
 Fights are never the same twice, so the last two rows are only a rough comparison. What a shot costs now is mostly line checks (up to 60 ms in one frame) and scripts.
 
-Checked on the PC in fights in six levels: 3,000 searches gave the same actors in the same order. In play the clean-up hardly finds a reference, because a dying actor has them taken back at once, so the check also
-makes up an object for each class with nothing but dead references in it, and lists with two: original and plan cleared the same 64,000 words.
+Checked on the PC in fights: 1,200 searches in `suburbs-3` and `EastMall` gave the same actors in the same order (the other levels made no large searches). In play the clean-up hardly finds a reference, because a dying actor has them taken back at once, so the check also
+makes up an object for each class with nothing but dead references in it, and lists with two: original and plan cleared the same 64,000 words in fights in four levels.
 
 **The cause of the crash in run 41** showed up on the way. An actor that leaves the lists looks into the cells that its present size and place give. If those are not the ones it entered, links to it stay, and point
 at freed memory once it is dead. The table knows the cells it entered, and the count of links tells whether any are left; they are taken out on the spot, with a line `STALE ... left N links behind`. That
-happened three times in the first ten minutes of fighting on the Vita (police), and on the PC to a passer-by and a projector.
+happened three times in about three minutes of timed fighting on the Vita (police), and on the PC to a passer-by and a projector.
 
 ## Saving a game
 
