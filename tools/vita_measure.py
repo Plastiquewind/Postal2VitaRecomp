@@ -33,14 +33,25 @@ def keep_autosave():
     """Starting a level from args.txt makes the game write its autosave (Save21) over the player's. A copy goes to build/console/saves/TIME."""
     folder = OUT / "saves" / time.strftime("%Y%m%d_%H%M%S")
     folder.mkdir(parents=True)
-    f = r.connect(v.IP)
     for remote in ("save/Save/Save21.usa", "save/System/SavedGameInfo.ini"):
-        try:
-            with open(folder / remote.rsplit("/", 1)[1], "wb") as out:
-                f.retrbinary("RETR " + r.path(DATA + remote), out.write)
-        except ftplib.error_perm:                   # there is none yet
-            (folder / remote.rsplit("/", 1)[1]).unlink()
-    f.quit()
+        local = folder / remote.rsplit("/", 1)[1]
+        for attempt in range(5):
+            try:
+                f = r.connect(v.IP)
+                try:
+                    size = f.size(r.path(DATA + remote))
+                except ftplib.error_perm:               # there is none yet
+                    f.quit()
+                    break
+                with open(local, "wb") as out:
+                    f.retrbinary("RETR " + r.path(DATA + remote), out.write)
+                f.quit()
+                if local.stat().st_size == size:
+                    break
+            except (OSError, EOFError) as error:
+                print("copying the autosave, attempt", attempt + 1, "failed:", error, flush=True)
+        else:
+            sys.exit(f"the autosave could not be copied; {folder} is not complete")
     print("the autosave until now:", folder, flush=True)
 
 

@@ -9,6 +9,7 @@ usage: python tools/vita_remote.py [--ip ADDRESS] ACTION...
 The address is kept in build/vita_ip.txt.
 """
 import ftplib
+import hashlib
 import io
 import socket
 import sys
@@ -21,6 +22,41 @@ ROOT = Path(__file__).resolve().parent.parent
 ADDRESS = ROOT / "build/vita_ip.txt"
 TITLE = "PSTL00002"
 PICTURE = "ux0:data/postal2/shots/now.bmp"
+
+
+def put_safely(ip, source, there):
+    """Puts a file beside the one in use and swaps them once it is whole, so that a lost connection cannot leave half a file. Unchanged files are left out."""
+    note = ROOT / f"build/vita_sent_{source.name}.txt"
+    mark = hashlib.sha256(source.read_bytes()).hexdigest()
+    size = source.stat().st_size
+    for attempt in range(6):
+        try:
+            f = connect(ip)
+            if note.exists() and note.read_text() == mark and f.size(path(there)) == size:
+                print(source.name, "is there already")
+                f.quit()
+                return
+            began = time.time()
+            with open(source, "rb") as data:
+                f.storbinary(f"STOR {path(there + '.new')}", data, 65536)
+            if f.size(path(there + ".new")) != size:
+                raise OSError("not the same size")
+            note.unlink(missing_ok=True)
+            try:
+                f.delete(path(there))
+            except ftplib.error_perm:
+                pass
+            f.rename(path(there + ".new"), path(there))
+            if f.size(path(there)) != size:
+                sys.exit(f"{source.name}: NOT the same size after the swap")
+            note.write_text(mark)
+            print(source.name, size, "bytes there and here,", round(time.time() - began), "s")
+            f.quit()
+            return
+        except (OSError, EOFError, ftplib.Error) as error:
+            print(source.name, "attempt", attempt + 1, "failed:", error, flush=True)
+            time.sleep(5)
+    sys.exit(f"{source.name} was not sent")
 
 
 def command(ip, text, seconds=60):
@@ -113,17 +149,11 @@ def main():
         f.retrbinary("RETR " + path(PICTURE), raw.write, 65536)
         Image.open(raw).convert("RGB").save(rest[0])
     elif action == "update":
+        f.quit()                                # one client at a time
         for source in (ROOT / "build/vita/eboot.bin", ROOT / "build/ready/shaders.bin"):
             if not source.exists():
                 continue
-            began = time.time()
-            there = path(f"ux0:app/{TITLE}/{source.name}")
-            with open(source, "rb") as data:
-                f.storbinary(f"STOR {there}", data, 65536)
-            size = f.size(there)
-            print(source.name, size, "bytes there,", source.stat().st_size, "here,", round(time.time() - began), "s")
-            if size != source.stat().st_size:
-                sys.exit("NOT the same size")
+            put_safely(ip, source, f"ux0:app/{TITLE}/{source.name}")
     else:
         sys.exit(__doc__)
 

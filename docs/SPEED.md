@@ -550,7 +550,31 @@ frame times spread (`FRAMES`), searches for actors by radius and by who asked (`
 - Not the game: stalls of 500 ms in `Viewport::Present` were the pictures taken by the script, one each.
 
 Proposed: (1) the clean-up by hand, with a list of the places of references for each class; (2) searches over one dense list of actors with their places, in the order that the game gives; (3) the log put through
-by the watching thread only. None of it is done yet.
+by the watching thread only. All three are done in run 45, see below.
+
+## Dead actors and searches for actors near (run 45)
+
+- **`vita/host/dead_actors.c`** clears references to dead actors by lists of the places where each class keeps them, and looks what is held there up among the dead without touching the objects.
+- **`vita/host/near_actors.c`** keeps the actors that can be found by place in one table, with the cells they entered and a number that grows with each entry, which gives the order of the original's answers.
+- The log is put through to the card by the watching thread. Writing a line still takes some 9 ms on the thread that writes it; five of them come every ten seconds.
+
+| on the Vita, `run45t` against `run45n` and `run45q` | before | now |
+|---|---|---|
+| clean-up of dead actors | 566 to 575 ms | 45 to 47 ms |
+| search, radius 2,048 | 12 to 14 ms | 0.8 to 0.9 ms |
+| searches, a frame on average while shooting | 12 to 20 ms | 0.4 to 1.3 ms |
+| `DudePlayer.Fire`, one shot, in the slowest frames | 84 to 169 ms | 26 to 74 ms |
+| stretches of 150 frames with steady shooting, timed | 114 to 145 ms a frame | 89 to 117 ms |
+| frames over 200 ms in those | 11 to 28 | 0 to 3 |
+
+Fights are never the same twice, so the last two rows are only a rough comparison. What a shot costs now is mostly line checks (up to 60 ms in one frame) and scripts.
+
+Checked on the PC in fights in six levels: 3,000 searches gave the same actors in the same order. In play the clean-up hardly finds a reference, because a dying actor has them taken back at once, so the check also
+makes up an object for each class with nothing but dead references in it, and lists with two: original and plan cleared the same 64,000 words.
+
+**The cause of the crash in run 41** showed up on the way. An actor that leaves the lists looks into the cells that its present size and place give. If those are not the ones it entered, links to it stay, and point
+at freed memory once it is dead. The table knows the cells it entered, and the count of links tells whether any are left; they are taken out on the spot, with a line `STALE ... left N links behind`. That
+happened three times in the first ten minutes of fighting on the Vita (police), and on the PC to a passer-by and a projector.
 
 ## Saving a game
 
