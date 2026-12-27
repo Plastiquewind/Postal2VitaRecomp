@@ -33,7 +33,17 @@ that. Call stacks sampled on the PC named two pieces of work that can be left ou
 
 A start into `suburbs-3` until its 60th frame takes 17 % less processor time on the PC with both (one run each, side by side). Compared with the original in
 `suburbs-3`, `Hospital`, `ToraBora` and `library1` (`tools/scene_check.py` for the zones, `FAST_VIEW_CHECK` for the volumes): 3.4 million questions about
-volumes and all distances, none wrong. Not measured on the Vita yet.
+volumes and all distances, none wrong.
+
+On the Vita, from the log's line every ten seconds, one start each with the right list (run 48 and run 49, a start straight into `suburbs-3`):
+
+| | run 48 | run 49 |
+| --- | --- | --- |
+| First frame | 122 to 132 s | 112 to 122 s |
+| Game runs, after the autosave (worked out from the count of frames) | about 156 s | about 139 s |
+
+A start into the level without any list, as the first one after the change, ran after about 178 s. The menu's first picture came after 61 to 72 s; with a level's list, before, after 71 to 81 s.
+Loading the automatic save from the menu shows no clear gain (about 65 s and 70 s).
 
 ## The splash picture
 
