@@ -15,9 +15,10 @@ Sixth run on the Vita (2026-12-25), until the first picture: 169 s. Of this, 54 
 
 On the PC the start went from 33 s (with only the first and third change, and the first part of the fourth) to 22 s. On the Vita (seventh run) the first picture came after 84 s instead of 169 s: the game waited 7.5 s for blocks being read ahead, read 2.5 s itself, and spent 2 s on file lookups. The rest is the game's own work.
 
-The list is the same for each start with the same game files. Only a start that needed much that is not in it (over 5 %) writes a new
-one, as does a damaged list. The list never decides what the game gets, only what is read early: with `P2_VERIFY=1` the PC build compares
-each block with the file (45,000 blocks, none wrong). A start straight into a level (`args.txt`) needs other files and has a list of its own (`save/level.list`). Until 27 December both
+The list is the same for each start with the same game files. It only says what is read early; since run 50 the same file also has the small pieces
+(below), which the game does get. It is not used when it is damaged or when a file of the game has another size or time, and the start then writes a new
+one. A start that needed much that is not in it (over 5 %) removes it, and the next one writes it. With `P2_VERIFY=1` the PC build compares each block
+and each piece with the game's file (none wrong). A start straight into a level (`args.txt`) needs other files and has a list of its own (`save/level.list`). Until 27 December both
 kinds shared one: the first start into the menu after a level read about 4,300 blocks itself instead of about 370, and the other way round 11,800 instead of 640.
 
 ## Volumes and zones (27 December, after run 48)
@@ -44,6 +45,26 @@ On the Vita, from the log's line every ten seconds, one start each with the righ
 
 A start into the level without any list, as the first one after the change, ran after about 178 s. The menu's first picture came after 61 to 72 s; with a level's list, before, after 71 to 81 s.
 Loading the automatic save from the menu shows no clear gain (about 65 s and 70 s).
+
+## Small pieces kept together (run 50)
+
+Until run 49 the game waited about 8 s for blocks in the first 20 s of every start. Before the first level it loads the entries of all sounds that people
+can say (`Sounds/*Dialog.uax`). They lie far apart: of the first 4,832 blocks, 4,527 are needed for 1 KB or less, so 75 MB were read for about 5 MB, at about
+2.7 ms a block, and reading ahead could not get in front of the game.
+
+A start without a list now keeps what the game took of each block, and writes the pieces of up to 1 KB behind the list: about 6,600 pieces, 3.3 MB, read in
+one go in half a second. Blocks with a piece are not in the list. The memory comes out of the 24 MB for blocks. `Shell.u` and `ButtonIcons.utx`, which
+`blocks.c` changes, have no pieces.
+
+Following the list was also corrected (`follow`): a block that the game read again could be taken for a later place in the list, and the reader then lost the game.
+
+| On the Vita, one start each, worked out from the count of frames | run 48 | run 49 | run 50 |
+| --- | --- | --- | --- |
+| Menu, first picture | - | about 65 s | about 53 s |
+| Straight into `suburbs-3`, game runs after the autosave | about 156 s | about 139 s | about 128 s |
+| Waiting for blocks | 8.0 s | 7.8 to 8.2 s | 0.2 to 0.4 s |
+
+The first start of each kind has no list and is slower: the menu after about 87 s. Writing the file took about 8 s in run 50, and 0.8 s with a larger buffer (run 51).
 
 ## The splash picture
 

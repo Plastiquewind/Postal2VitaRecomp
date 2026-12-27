@@ -4,6 +4,11 @@
  * writes down which blocks it needed (the list); later ones read them ahead in a second thread while the game works on
  * the earlier ones. The list only says what to read first: a wrong one costs time, never a wrong byte.
  *
+ * Of thousands of blocks a start needs only a few bytes: before the first level the game loads the entries of all sounds
+ * that people can say, and those lie far apart. The first start keeps these pieces, and they are written behind the list, so
+ * that later ones get them with one read. The pieces do decide what the game gets, so the file also has the size and time
+ * of each of the game's files and a sum of the pieces; when anything differs it is not used, and a new one is written.
+ *
  * One game thread at a time asks for blocks, and one other thread reads ahead. `guard` protects all that both use,
  * but a block's data: whoever set COMING fills it alone, and only a READY block is read. */
 #include "shim.h"
@@ -37,13 +42,14 @@ static void gate_open(gate *s) { sem_post(s); }
 #define RUN 32u                             /* most blocks read at once */
 #define NAMES 4096u
 #define NO_ORDER 0xFFFFFFFFu
-#define MAGIC 0x31443250u                   /* "P2D1" */
+#define MAGIC 0x32443250u                   /* "P2D2" */
 
 enum { EMPTY, COMING, READY };
 typedef struct { uint32_t key, used, order; int32_t size; uint16_t next; uint8_t state; } slot;
 static slot slots[MANY];
 static uint32_t slot_count = FEW;
 static char few_data[FEW][BLOCK], (*data)[BLOCK] = few_data;
+static uint8_t *many;                       /* the memory for the start: the file with list and pieces, then the blocks */
 static uint16_t heads[1024];                /* the slots by key: index + 1 */
 static uint32_t clock_now;
 static uint32_t held = MANY;                /* the slot the game reads from now, without the guard */
@@ -57,7 +63,7 @@ static uint32_t name_count = 1;
 /* What this start needed, and what an earlier one did. */
 static uint32_t *noted, noted_count, noted_room;
 static uint32_t *list, list_count, list_at, needed_at;      /* list_at: read ahead to here; needed_at: the game is here */
-static int noting, reading, stop, finished;
+static int noting, reading, stop, finished, usable;       /* usable: the list and the pieces of an earlier start are here */
 static char list_path[300], root[256];
 static uint32_t late, missed, ahead_blocks, ahead_reads;
 static uint64_t late_us;
@@ -165,31 +171,50 @@ static void change(uint32_t key, char *block, int32_t size)
 }
 
 /* ---------------------------------------------------------------- the game asks */
+/* Whether the game had this block just before, `count` being how many it has had; remembers it if not. */
+typedef struct { uint32_t key, at; } had;
+static had recent[4096];
+static int had_before(had *table, uint32_t key, uint32_t count)
+{
+    had *h = &table[(key * 0x9E3779B1u) >> 20];
+    if (h->key == key && count - h->at < 512) return 1;
+    *h = (had){key, count};
+    return 0;
+}
 /* Notes a block that the game needs now; returns 0 for one that it had just before. */
 static int note(uint32_t key)
 {
-    static struct { uint32_t key, at; } recent[4096];
-    uint32_t i = (key * 0x9E3779B1u) >> 20;
-    if (recent[i].key == key && noted_count - recent[i].at < 512) return 0;
     if (noted_count == noted_room) {
         uint32_t *more = realloc(noted, 4 * (noted_room = noted_room ? 2 * noted_room : 16384));
         if (!more) { noting = 0; return 0; }
         noted = more;
     }
-    recent[i].key = key; recent[i].at = noted_count;
+    if (had_before(recent, key, noted_count)) return 0;
     noted[noted_count++] = key;
     return 1;
 }
 
 /* Follows the game in the list. A start takes the same way nearly always, so the block is the next one there or close
- * after it. After many that are not, it is looked for further on. */
+ * after it. The game also comes back to a block that the list has only later on; when that was taken for its place, the
+ * ones it has passed over are close before it. After many that are neither, both the last block and this one must be
+ * close together further on: one alone is often there by chance. */
 static void follow(uint32_t key)
 {
-    static uint32_t strays;
-    uint32_t end = needed_at + (strays > 32 ? 8192 : 64), i = needed_at;
-    if (end > list_count) end = list_count;
+    static uint32_t strays, last;
+    const uint32_t before = last, back = needed_at < 256 ? needed_at : 256;
+    uint32_t end = needed_at + 64 < list_count ? needed_at + 64 : list_count, i = needed_at;
+    last = key;
     while (i < end && list[i] != key) ++i;
-    if (i == end) { ++strays; return; }
+    if (i == end) {
+        for (uint32_t k = 1; k <= back; ++k) if (list[needed_at - k] == key) { strays = 0; return; }
+        if (++strays <= 32) return;
+        end = needed_at + 8192 < list_count ? needed_at + 8192 : list_count;
+        for (uint32_t seen = end; i < end; ++i) {
+            if (list[i] == before) seen = i;
+            else if (list[i] == key && seen < i && i - seen <= 16) break;
+        }
+        if (i == end) return;
+    }
     strays = 0;
     needed_at = i + 1;
     if (list_at < needed_at) list_at = needed_at;
@@ -349,72 +374,17 @@ static void read_ahead(void)
     gate_open(&guard);
 }
 
-/* ---------------------------------------------------------------- the list */
-static void write_list(void)
-{
-    char part[320];
-    snprintf(part, sizeof part, "%s.new", list_path);
-    FILE *f = fopen(part, "wb");
-    const uint32_t head[3] = {MAGIC, name_count, noted_count};
-    if (!f) return;
-    int good = fwrite(head, sizeof head, 1, f) == 1;
-    for (uint32_t i = 1; i < name_count; ++i) {
-        const char *name = names[i] + strlen(root);
-        uint16_t length = (uint16_t)strlen(name);
-        good &= fwrite(&length, 2, 1, f) == 1 && fwrite(name, length, 1, f) == 1;
-    }
-    good &= fwrite(noted, 4, noted_count, f) == noted_count;
-    good &= !fclose(f);
-    if (good) { remove(list_path); good = !rename(part, list_path); }
-    if (!good) remove(part);
-    host_log("reading ahead: a new list of %u blocks%s\n", (unsigned)noted_count, good ? "" : " could not be written");
-}
-
-static int read_list(void)
-{
-    uint32_t size = 0, head[3];
-    uint8_t *file = host_read_file(list_path, &size), *p = file, *end = file + size;
-    if (!file) return 0;
-    if (size < 12) goto bad;
-    memcpy(head, p, 12);
-    p += 12;
-    if (head[0] != MAGIC || !head[1] || head[1] > NAMES) goto bad;
-    for (uint32_t i = 1; i < head[1]; ++i) {
-        char path[600];
-        uint16_t length;
-        if (end - p < 2) goto bad;
-        memcpy(&length, p, 2);
-        p += 2;
-        if (!length || length > 300 || end - p < length) goto bad;
-        snprintf(path, sizeof path, "%s%.*s", root, (int)length, (const char *)p);
-        p += length;
-        names[name_count++] = strdup(path);
-    }
-    if (head[2] > 1000000u || (uint32_t)(end - p) != 4 * head[2] || !(list = malloc(4 * head[2] + 4))) goto bad;
-    memcpy(list, p, 4 * head[2]);
-    for (uint32_t i = 0; i < head[2]; ++i) if (!(list[i] >> 20) || list[i] >> 20 >= name_count) goto bad;
-    list_count = head[2];
-    free(file);
-    return list_count != 0;
-bad:
-    host_log("reading ahead: %s is damaged\n", list_path);
-    while (name_count > 1) free(names[--name_count]);
-    free(list);
-    list = NULL;
-    free(file);
-    return 0;
-}
-
+/* ---------------------------------------------------------------- memory for the start */
 #ifdef __vita__
 static SceUID memory = -1;
-static char (*many_new(void))[BLOCK]
+static uint8_t *memory_new(uint32_t size)
 {
     void *base = NULL;
-    memory = sceKernelAllocMemBlock("blocks", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, MANY * BLOCK, NULL);
+    memory = sceKernelAllocMemBlock("blocks", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, NULL);
     if (memory < 0 || sceKernelGetMemBlockBase(memory, &base) < 0) return NULL;
     return base;
 }
-static void many_free(void) { sceKernelFreeMemBlock(memory); }
+static void memory_free(void *base) { if (base) sceKernelFreeMemBlock(memory); }
 static int run(SceSize size, void *arguments) { (void)size; (void)arguments; read_ahead(); return sceKernelExitDeleteThread(0); }
 static int start_thread(void)
 {
@@ -423,11 +393,234 @@ static int start_thread(void)
 }
 #else
 /* Not from malloc, which has the size of the Vita's heap in tests. */
-static char (*many_new(void))[BLOCK] { void *p; return posix_memalign(&p, 4096, MANY * BLOCK) ? NULL : p; }
-static void many_free(void) { free(data); }
+static uint8_t *memory_new(uint32_t size) { void *p; return posix_memalign(&p, 4096, size) ? NULL : p; }
+static void memory_free(void *base) { free(base); }
 static void *run(void *arguments) { read_ahead(); return arguments; }
 static int start_thread(void) { pthread_t thread; return !pthread_create(&thread, NULL, run, NULL) && !pthread_detach(thread); }
 #endif
+
+/* ---------------------------------------------------------------- pieces */
+#define PIECE_MOST 1024u                    /* bytes from the first to the last that a start needs of a block; with more it is read whole */
+#define RECORDS 32768u                      /* a power of 2 */
+#define RECORDED 0xC00000u                  /* room for the pieces while they are collected */
+#define TOO_BIG 0xFFFFu
+typedef struct { uint32_t key, at; uint16_t from, size, room, zero; } piece;    /* at: its place in the pieces' bytes */
+
+static piece *records;                      /* the start without a list: by key, then the bytes */
+static uint8_t *record_bytes;
+static uint32_t record_count, record_used;
+
+static const piece *pieces;                 /* a later start: the file's */
+static const uint8_t *piece_bytes;
+static uint32_t piece_count, pieces_used, piece_reads;
+static uint16_t piece_at[RECORDS];          /* by key: index + 1 */
+static uint8_t piece_seen[RECORDS / 2];
+
+static uint32_t place(uint32_t key) { return (key * 0x9E3779B1u) >> 17; }
+
+/* The game got `size` bytes at `inside` of this block, which is at `block`. */
+void blocks_used(uint32_t file, uint32_t at, uint32_t inside, uint32_t size, const char *block)
+{
+    if (!records || !size) return;
+    const uint32_t key = file << 20 | at;
+    uint32_t i = place(key);
+    while (records[i].key && records[i].key != key) i = (i + 1) & (RECORDS - 1);
+    piece *p = &records[i];
+    if (!p->key) {
+        if (record_count >= RECORDS / 4 * 3) return;
+        ++record_count;
+        *p = (piece){.key = key, .from = (uint16_t)inside};
+    }
+    if (p->size == TOO_BIG) return;
+    const uint32_t from = inside < p->from ? inside : p->from, end = inside + size, old = (uint32_t)p->from + p->size, to = p->size && old > end ? old : end;
+    if (p->size && from == p->from && to == old) return;
+    const uint32_t whole = to - from;
+    if (whole > p->room && whole <= PIECE_MOST) {
+        uint32_t more = 32;
+        while (more < whole) more *= 2;
+        if (record_used + more > RECORDED) { p->size = TOO_BIG; return; }
+        p->at = record_used;
+        p->room = (uint16_t)more;
+        record_used += more;
+    }
+    if (whole > PIECE_MOST) { p->size = TOO_BIG; return; }
+    p->from = (uint16_t)from;
+    p->size = (uint16_t)whole;
+    memcpy(record_bytes + p->at, block + from, whole);
+}
+static const piece *record_of(uint32_t key)
+{
+    if (!records) return NULL;
+    uint32_t i = place(key);
+    while (records[i].key && records[i].key != key) i = (i + 1) & (RECORDS - 1);
+    return records[i].key ? &records[i] : NULL;
+}
+/* The files that change() changes are left out: another version of this program may change them in another way. */
+static int may_have_pieces(uint32_t file)
+{
+    static const char *const changed[] = {"/System/Shell.u", "/Textures/ButtonIcons.utx"};
+    const size_t length = strlen(names[file]);
+    for (uint32_t i = 0; i < 2; ++i) {
+        const size_t end = strlen(changed[i]);
+        if (length >= end && !strcasecmp(names[file] + length - end, changed[i])) return 0;
+    }
+    return 1;
+}
+static int is_piece(const piece *p) { return p && p->key && p->size && p->size != TOO_BIG && may_have_pieces(p->key >> 20); }
+
+/* The bytes at `inside` of a block when a piece has all of them, or NULL. Good until blocks_started. */
+const char *blocks_piece(uint32_t file, uint32_t at, uint32_t inside, uint32_t size)
+{
+    if (!piece_count) return NULL;
+    const uint32_t key = file << 20 | at;
+    for (uint32_t i = place(key); piece_at[i]; i = (i + 1) & (RECORDS - 1)) {
+        const uint32_t n = piece_at[i] - 1u;
+        const piece *p = &pieces[n];
+        if (p->key != key) continue;
+        if (inside < p->from || inside + size > (uint32_t)p->from + p->size) return NULL;
+        pieces_used += !piece_seen[n];
+        piece_seen[n] = 1;
+        ++piece_reads;
+        return (const char *)piece_bytes + p->at + (inside - p->from);
+    }
+    return NULL;
+}
+
+/* ---------------------------------------------------------------- the file with the list and the pieces */
+/* A head, the names of the files with size and time, the list, the pieces, their bytes. All numbers have 32 bits; what follows
+ * a name begins at a multiple of 4. */
+typedef struct { uint32_t magic, names, blocks, pieces, bytes, sum; } file_head;
+
+static uint32_t sum_of(uint32_t sum, const void *from, uint32_t size)
+{
+    const uint8_t *p = from;
+    for (; size >= 4; size -= 4, p += 4) { uint32_t word; memcpy(&word, p, 4); sum = (sum ^ word) * 16777619u; sum ^= sum >> 15; }
+    for (; size; --size) sum = (sum ^ *p++) * 16777619u;
+    return sum;
+}
+static int put(FILE *f, const void *from, uint32_t size, uint32_t *sum)
+{
+    *sum = sum_of(*sum, from, size);
+    return fwrite(from, size, 1, f) == 1;
+}
+static void write_list(void)
+{
+    static const char zeros[4];
+    char part[320];
+    file_head head = {.magic = MAGIC, .names = name_count, .sum = 2166136261u};
+    snprintf(part, sizeof part, "%s.new", list_path);
+    FILE *f = fopen(part, "wb");
+    if (!f) return;
+    char *buffer = malloc(0x40000);         /* the card takes as long for a small piece as for a large one */
+    if (buffer) setvbuf(f, buffer, _IOFBF, 0x40000);
+    const uint64_t began = host_ticks_us();
+    int good = fwrite(&head, sizeof head, 1, f) == 1;
+    for (uint32_t i = 1; i < name_count && good; ++i) {
+        const char *name = names[i] + strlen(root);
+        uint32_t row[3] = {(uint32_t)strlen(name)};
+        good = files_stamp(names[i], &row[1], &row[2]) && put(f, row, sizeof row, &head.sum) && put(f, name, row[0], &head.sum) &&
+               (row[0] % 4 == 0 || put(f, zeros, 4 - row[0] % 4, &head.sum));
+    }
+    memset(recent, 0, sizeof recent);
+    for (uint32_t i = 0; i < noted_count && good; ++i) {
+        /* A later start does not count the pieces, so without them more blocks are ones that the game had just before. */
+        if (is_piece(record_of(noted[i])) || had_before(recent, noted[i], head.blocks)) continue;
+        good = put(f, &noted[i], 4, &head.sum);
+        ++head.blocks;
+    }
+    for (uint32_t i = 0; i < RECORDS && records && good; ++i) {
+        if (!is_piece(&records[i])) continue;
+        const piece row = {.key = records[i].key, .at = head.bytes, .from = records[i].from, .size = records[i].size};
+        good = put(f, &row, sizeof row, &head.sum);
+        head.bytes += row.size;
+        ++head.pieces;
+    }
+    for (uint32_t i = 0; i < RECORDS && records && good; ++i)
+        if (is_piece(&records[i])) good = put(f, record_bytes + records[i].at, records[i].size, &head.sum);
+    good = good && !fseek(f, 0, SEEK_SET) && fwrite(&head, sizeof head, 1, f) == 1;
+    good &= !fclose(f);
+    free(buffer);
+    if (good) { remove(list_path); good = !rename(part, list_path); }
+    if (!good) remove(part);
+    host_log("reading ahead: a new list of %u blocks, and %u pieces with %u KB, in %u ms%s\n", (unsigned)head.blocks, (unsigned)head.pieces, (unsigned)(head.bytes >> 10),
+             (unsigned)((host_ticks_us() - began) / 1000),
+             good ? "" : " could not be written");
+}
+
+/* Whether the file, now in memory, is whole and about the game's files as they are; takes the list and the pieces from it. */
+static int take_file(uint8_t *file, uint32_t size)
+{
+    file_head head;
+    uint8_t *p = file + sizeof head, *end = file + size;
+    if (size < sizeof head) return 0;
+    memcpy(&head, file, sizeof head);
+    if (head.magic != MAGIC || !head.names || head.names > NAMES || head.blocks > 1000000u || head.pieces >= RECORDS / 2 || head.bytes > RECORDED) return 0;
+    /* In the order of writing, name by name and row by row, the sum is the same as in one go only for whole words. */
+    uint32_t sum = 2166136261u;
+    for (uint32_t i = 1; i < head.names; ++i) {
+        char path[600];
+        uint32_t row[3], length, stamp;
+        if (end - p < (int)sizeof row) return 0;
+        memcpy(row, p, sizeof row);
+        sum = sum_of(sum, p, sizeof row);
+        p += sizeof row;
+        const uint32_t with_end = (row[0] + 3u) & ~3u;
+        if (!row[0] || row[0] > 300 || (uint32_t)(end - p) < with_end) return 0;
+        sum = sum_of(sum, p, row[0]);
+        if (with_end > row[0]) sum = sum_of(sum, p + row[0], with_end - row[0]);
+        snprintf(path, sizeof path, "%s%.*s", root, (int)row[0], (const char *)p);
+        p += with_end;
+        if (!files_stamp(path, &length, &stamp) || length != row[1] || stamp != row[2]) { host_log("reading ahead: %s is another one now\n", path); return 0; }
+        names[name_count++] = strdup(path);
+    }
+    if ((uint32_t)(end - p) != 4 * head.blocks + sizeof(piece) * head.pieces + head.bytes) return 0;
+    list = (uint32_t *)p;
+    pieces = (const piece *)(p + 4 * head.blocks);
+    piece_bytes = (const uint8_t *)(pieces + head.pieces);
+    sum = sum_of(sum, p, 4 * head.blocks + sizeof(piece) * head.pieces);
+    for (uint32_t i = 0; i < head.blocks; ++i) if (!(list[i] >> 20) || list[i] >> 20 >= name_count) return 0;
+    for (uint32_t i = 0; i < head.pieces; ++i) {
+        const piece *one = &pieces[i];
+        if (!(one->key >> 20) || one->key >> 20 >= name_count || (uint32_t)one->from + one->size > BLOCK || one->at > head.bytes || one->size > head.bytes - one->at) return 0;
+        sum = sum_of(sum, piece_bytes + one->at, one->size);
+        uint32_t at = place(one->key);
+        while (piece_at[at]) at = (at + 1) & (RECORDS - 1);
+        piece_at[at] = (uint16_t)(i + 1);
+    }
+    if (sum != head.sum) return 0;
+    list_count = head.blocks;
+    piece_count = head.pieces;
+    return list_count != 0;
+}
+
+/* Reads the file to the front of the memory for blocks, which gets the rest. */
+static int read_file(void)
+{
+    const int fd = open(list_path, O_RDONLY);
+    if (fd < 0) return 0;
+    const off_t size = lseek(fd, 0, SEEK_END);
+    uint32_t done = 0;
+    if (size > 0 && size <= (off_t)(MANY / 2 * BLOCK)) many = memory_new(MANY * BLOCK);
+    while (many && done < (uint32_t)size) {
+        const ssize_t n = pread(fd, many + done, (uint32_t)size - done, (off_t)done);
+        if (n <= 0) break;
+        done += (uint32_t)n;
+    }
+    close(fd);
+    if (many && done == (uint32_t)size && take_file(many, done)) {
+        const uint32_t taken = (done + BLOCK - 1) / BLOCK;
+        data = (char (*)[BLOCK])(void *)(many + taken * BLOCK);
+        slot_count = MANY - taken;
+        return 1;
+    }
+    host_log("reading ahead: %s is not used\n", list_path);
+    while (name_count > 1) free(names[--name_count]);
+    memset(piece_at, 0, sizeof piece_at);
+    list = NULL;
+    memory_free(many);
+    many = NULL;
+    return 0;
+}
 
 /* `game` is the folder of the game, `path` that of the list. */
 void blocks_start(const char *game, const char *path)
@@ -438,16 +631,22 @@ void blocks_start(const char *game, const char *path)
     snprintf(root, sizeof root, "%s", game);
     snprintf(list_path, sizeof list_path, "%s", path);
     noting = 1;
-    if (!read_list()) return;
-    char (*many)[BLOCK] = many_new();
-    if (!many) { host_log("reading ahead: no memory\n"); return; }
-    data = many;
-    slot_count = MANY;
+    const uint64_t began = host_ticks_us();
+    usable = read_file();
+    if (!usable) {
+        many = memory_new(RECORDS * sizeof(piece) + RECORDED);
+        if (!many) { host_log("reading ahead: no memory\n"); return; }
+        memset(many, 0, RECORDS * sizeof(piece));
+        records = (piece *)(void *)many;
+        record_bytes = many + RECORDS * sizeof(piece);
+        return;
+    }
+    host_log("reading ahead: %u pieces with %u blocks for the rest, read in %u ms\n", (unsigned)piece_count, (unsigned)slot_count, (unsigned)((host_ticks_us() - began) / 1000));
     reading = 1;
     if (!start_thread()) { host_log("reading ahead: no thread\n"); reading = 0; }
 }
 
-/* The game shows its first scene: back to few blocks, and a new list if this start needed much that the old one lacks. */
+/* The game shows its first scene: back to few blocks, and the file is written, or removed if this start needed much that it lacks. */
 void blocks_started(void)
 {
     if (finished) return;
@@ -459,17 +658,22 @@ void blocks_started(void)
     finished = 1;
     host_log("reading ahead: %u blocks in %u reads, %u of a list of %u; the game waited for %u, %u ms, and read %u itself\n", (unsigned)ahead_blocks,
              (unsigned)ahead_reads, (unsigned)list_at, (unsigned)list_count, (unsigned)late, (unsigned)(late_us / 1000), (unsigned)missed);
+    if (piece_count) host_log("reading ahead: %u of %u pieces used, %u times\n", (unsigned)pieces_used, (unsigned)piece_count, (unsigned)piece_reads);
+    if (!usable && noted_count) write_list();
+    /* This start did not keep its pieces, so the next one makes the file. */
+    if (usable && missed > (list_count + piece_count) / 20) { remove(list_path); host_log("reading ahead: much was missing, the next start makes a new list\n"); }
     held = MANY;
+    piece_count = 0;
+    records = NULL;
     if (data != few_data) {
         for (uint32_t i = 0; i < MANY; ++i) slots[i].state = EMPTY;
         memset(heads, 0, sizeof heads);
-        many_free();
         data = few_data;
         slot_count = FEW;
     }
-    if (noted_count && (!list || missed > list_count / 20)) write_list();
+    memory_free(many);
+    many = NULL;
     free(noted);
-    free(list);
     noted = list = NULL;
     gate_open(&guard);
 }
@@ -477,7 +681,7 @@ void blocks_started(void)
 /* How far the start is, from 0 to 1000. Without a list, by what the game needed when this was written. */
 uint32_t blocks_progress(void)
 {
-    uint32_t all = list_count ? list_count : 16200, done = finished ? all : noted_count;
+    uint32_t all = usable ? list_count + piece_count : 16200, done = finished ? all : noted_count + pieces_used;
     return done < all ? done * 1000u / all : 1000u;
 }
 void blocks_line(void)

@@ -37,7 +37,7 @@ void files_init(const char *game, const char *data, const char *line)
 /* ---------------------------------------------------------------- folders */
 /* The engine looks for each file in all of its folders, and asking the card takes about 2 ms. So folders are listed
  * once. Nothing but this program changes the data folder, and then its lists are made again. */
-typedef struct { char *name; uint32_t size; int is_folder; } entry;
+typedef struct { char *name; uint32_t size, stamp; int is_folder; } entry;      /* stamp: when it was changed */
 typedef struct folder { struct folder *next; char *path; int in_data, count; entry *entries; } folder;
 static folder *folders;
 
@@ -61,6 +61,8 @@ static const folder *folder_of(const char *path)
 #ifdef __vita__
         one->is_folder = SCE_S_ISDIR(e->d_stat.st_mode);
         one->size = (uint32_t)e->d_stat.st_size;
+        const SceDateTime *t = &e->d_stat.st_mtime;
+        one->stamp = ((((t->year * 12u + t->month) * 31u + t->day) * 24u + t->hour) * 60u + t->minute) * 60u + t->second;
 #else
         char whole[900];
         struct stat s;
@@ -68,6 +70,7 @@ static const folder *folder_of(const char *path)
         if (stat(whole, &s)) continue;
         one->is_folder = S_ISDIR(s.st_mode);
         one->size = (uint32_t)s.st_size;
+        one->stamp = (uint32_t)s.st_mtime;
 #endif
         one->name = strdup(e->d_name);
         ++f->count;
@@ -91,15 +94,24 @@ static void forget_data_folders(void)
 /* What is at this path of ours; NULL when nothing is. */
 static const entry *entry_at(const char *path)
 {
-    static const entry itself = {(char *)"", 0, 1};
+    static const entry itself = {(char *)"", 0, 0, 1};
     char parent[900];
     const char *slash = strrchr(path, '/');
     if (!slash || slash - path >= (int)sizeof parent) return NULL;
     if (!slash[1]) return &itself;
     snprintf(parent, sizeof parent, "%.*s", (int)(slash - path), path);
     const folder *f = folder_of(parent);
-    const entry key = {(char *)(uintptr_t)(slash + 1), 0, 0};
+    const entry key = {(char *)(uintptr_t)(slash + 1), 0, 0, 0};
     return f->count ? bsearch(&key, f->entries, (size_t)f->count, sizeof key, by_entry) : NULL;
+}
+
+int files_stamp(const char *path, uint32_t *size, uint32_t *stamp)
+{
+    const entry *e = entry_at(path);
+    if (!e || e->is_folder) return 0;
+    *size = e->size;
+    *stamp = e->stamp;
+    return 1;
 }
 
 /* The full Windows path: from the current directory, without "." and "..". */
@@ -379,11 +391,26 @@ static ssize_t read_block(handle *h, char *to, uint32_t size)
 {
     uint32_t inside = (uint32_t)(h->at % BLOCK);
     int32_t there;
+    if (size > BLOCK - inside) size = BLOCK - inside;
+    const char *kept = blocks_piece(h->cached, (uint32_t)(h->at / BLOCK), inside, size);
+    if (kept) {
+#ifndef __vita__
+        static uint32_t checked, wrong;         /* P2_VERIFY: compares the pieces with the file, as blocks.c does the blocks */
+        static char again[BLOCK];
+        if (getenv("P2_VERIFY")) {
+            if (timed_read(file_of(h), again, size, h->at) != (ssize_t)size || memcmp(again, kept, size)) { ++wrong; host_log("VERIFY a piece of %s is wrong\n", h->path); }
+            if (++checked % 5000 == 0) host_log("VERIFY %u pieces, %u wrong\n", (unsigned)checked, (unsigned)wrong);
+        }
+#endif
+        memcpy(to, kept, size);
+        return (ssize_t)size;
+    }
     const char *from = blocks_get(h->cached, (uint32_t)(h->at / BLOCK), &there, fill_block, h);
     if (there < 0) return -1;
     if (inside >= (uint32_t)there) return 0;
     if (size > (uint32_t)there - inside) size = (uint32_t)there - inside;
     memcpy(to, from + inside, size);
+    blocks_used(h->cached, (uint32_t)(h->at / BLOCK), inside, size, from);
     return (ssize_t)size;
 }
 
