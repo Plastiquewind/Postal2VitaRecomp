@@ -27,7 +27,7 @@ game is only read; what the game writes goes to `build/run`, and the log of a ru
 - **Memory.** The table above is from before the work described in `MEMORY.md`: by estimate one level fits now, and so does
   changing levels.
 - **Speed is unknown.** Times under QEMU (45 s to the menu, 158 s to the level) say nothing about a Vita.
-- **Not there yet:** picture (since then there is one on the PC, see `GRAPHICS.md`), sound (`-nosound`), input (DirectInput
+- **Not there yet:** picture (since then there is one on the PC, see `GRAPHICS.md`), sound (`-nosound`; there is now, see `SOUND.md`), input (DirectInput
   is there but reports nothing), video, network, Steam. Functions without an implementation stop the game with
   their name when called: mostly MSVCP120 streams, vorbisfile and Direct3D 8.
 - `Editor.dll` and `UWeb.dll` are not lifted. The game logs a missing class `Editor.TransBuffer` and goes on.

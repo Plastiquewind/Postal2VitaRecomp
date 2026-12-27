@@ -1,5 +1,6 @@
 /* KERNEL32 without files, and the small DLLs around it: registry, COM, shell, Steam, timers. */
 #include "shim.h"
+#include "sound.h"
 #include <stdio.h>
 #include <strings.h>
 #include <time.h>
@@ -159,10 +160,12 @@ WINAPI_(ExitProcess, 1) { host_log("ExitProcess(%u)\n", (unsigned)ARG(0)); host_
 
 /* ----------------------------------------------------------------- modules */
 extern const char *guest_module_file(uint32_t base);
+#define SOUND_LIBRARY 0x0A100000u           /* sound.c in the place of OpenAL32.dll and the game's DefOpenAL32.dll; nothing is at this address */
 static uint32_t load_library(const char *name)
 {
     uint32_t base;
     if (guest_load(name, &base)) return base;
+    if (!strcasecmp(name, "OpenAL32.dll") || !strcasecmp(name, "DefOpenAL32.dll")) return SOUND_LIBRARY;
     /* The engine looks for a library for each script package, hundreds of them, and writing a line takes a while. */
     static int said;
     if (++said <= 5) host_log("LoadLibrary: no %s%s\n", name, said == 5 ? "; the next ones are not listed" : "");
@@ -178,6 +181,7 @@ WINAPI_(GetProcAddress, 2)
     const pe_image *image = guest_module_at(ARG(0));
     uint32_t name = ARG(1), address = 0;
     if (image) address = pe_export(image, name < 0x10000u ? NULL : (const char *)GPTR(name), name);
+    else if (ARG(0) == SOUND_LIBRARY && name >= 0x10000u) address = sound_function((const char *)GPTR(name));
     if (!address) guest_last_error = 127;
     return address;
 }

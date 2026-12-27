@@ -52,7 +52,10 @@ void sampler_run(uint32_t low, uint32_t high, uint32_t stack_end, uint32_t frame
     memcpy(spent, sampler_spent, sizeof spent);
     uint32_t frames = frames_shown(), missed = 0;
     count = 0;
+    /* While the page's protection changes, the megabyte around it is gone for a moment. The threads for sound run on another processor and would end the
+     * game there (a translation fault, status F5), so they sleep: there is no sound meanwhile. */
     sampler_on = 1;
+    sceKernelDelayThread(100000);
     while (host_ticks_us() - began < 12000000u && count < MOST) {
         if (armed) ++missed;                /* the game has not used the page since */
         else {

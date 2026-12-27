@@ -594,7 +594,10 @@ The two fights are not the same fight, so the frame times are only a rough compa
 
 Checked on the PC in fights in `suburbs-3`, `EastMall`, `parade` and `Industry`: actors on a line, static meshes, lamps, the level's tree and the first actor hit were compared with the original, 0 wrong.
 
-**Long frames in the user's own walk** (measuring build, about two minutes, 40 slow frames): 14 had the log's stutter. The rest are new sounds and effects at a shot or a change of weapon (30 to 100 ms), textures on their way to the screen (`Viewport::Unlock`, 20 to 100 ms), and the clean-up of dead actors (45 ms, once in half a minute or more). Those are still there.
+**Long frames in the user's own walk** (measuring build, about two minutes, 40 slow frames): 14 had the log's stutter. The rest are scripts at a shot or a change of weapon (30 to 100 ms; not sounds, which were off then), textures on their way to the screen (`Viewport::Unlock`, 20 to 100 ms), and the clean-up of dead actors (45 ms, once in half a minute or more). Those are still there.
+
+**The game's thread tied to the first processor (run 48)** brought more than the parts above: at the start of `suburbs-3`, without sound, 36 to 38 ms a frame instead of 48 to 51. Before, the system put
+the game on the renderer's processor at times. The times in this file from before run 48 are without this and without sound. `SOUND.md` has the table.
 
 ## Saving a game
 

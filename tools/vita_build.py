@@ -30,8 +30,8 @@ TARGET = ["--target=armv7a-none-eabihf", "-mcpu=cortex-a9", "-mfpu=neon", "-mflo
           "-fno-pie", "-femulated-tls", "-D__vita__=1", f"--sysroot={SYSROOT.as_posix()}", "-ffunction-sections", "-fdata-sections",
           "-fno-unwind-tables"]
 HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input",
-        "allocator", "shared_keys", "level_change", "blocks", "fast_load", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "splash", "pad_vita", "sampler_vita", "d3d8", "boot", "platform_vita", "gxm", "shaders", "vita_main")
-STUBS = ("SceGxm", "SceDisplay", "SceCtrl", "SceTouch", "SceSysmodule", "ScePower", "SceRtc", "SceLibKernel", "SceKernelThreadMgr", "SceSysmem",
+        "allocator", "shared_keys", "level_change", "blocks", "fast_load", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis", "splash", "pad_vita", "sampler_vita", "d3d8", "boot", "platform_vita", "gxm", "shaders", "vita_main")
+STUBS = ("SceGxm", "SceAudio", "SceDisplay", "SceCtrl", "SceTouch", "SceSysmodule", "ScePower", "SceRtc", "SceLibKernel", "SceKernelThreadMgr", "SceSysmem",
          "SceProcessmgr", "SceKernelModulemgr", "SceIofilemgr", "SceNet", "SceNetCtl", "SceAppMgr")
 
 
@@ -128,7 +128,8 @@ def lifted(include):
         extra = types + (folder / "functions.h").read_bytes()
         for original in sorted(folder.glob("*.c")):
             source = marked(original) if PHASES and name == "engine" else original
-            yield source, OUT / ("obj" if source == original else "obj_marked") / name / (source.stem + ".o"), [*lifted_options(include, folder), *guided, *(TRIAL_LIFTED.get(name, []) if b"P2_TRIAL" in source.read_bytes() else [])], (extra, counts)
+            by_counts = guided if name != "alaudio" else []      # the counts are from runs without sound, and what never ran is built small and slow
+            yield source, OUT / ("obj" if source == original else "obj_marked") / name / (source.stem + ".o"), [*lifted_options(include, folder), *by_counts, *(TRIAL_LIFTED.get(name, []) if b"P2_TRIAL" in source.read_bytes() else [])], (extra, counts if by_counts else b"")
 
 
 def host(include):

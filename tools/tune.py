@@ -2,6 +2,7 @@
 - calls that pass only the registers and flags someone reads (x86-recomp-lifter's call_protocol.py and protocol_transform.py),
 - the x87 stack in C variables instead of an array that every push and pop moves (x87_locals.py),
 - calls to functions of the host in the middle of long loops (HOOKS),
+- the elements of ALAudio.dll's lists written out where they are asked for (ELEMENTS),
 - the smallest functions of Core.dll written out where they are called (SMALL, small_calls.h), and its others called directly,
 - copies of memory at once (COPY_AT_ONCE),
 - a memory of the last target at each call through a pointer, in the functions that run (CALLED, remember),
@@ -62,7 +63,17 @@ def replaced():
 # what follows, and changes the registers accordingly.
 HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects.c
          (b"L_98477CE0:", b"scene_walk"), (b"L_984755DF:", b"scene_room"),               # vita/host/scene_walk.c
-         (b"L_9840C1D2:", b"quiet_ticks"), (b"L_9840C222:", b"quiet_later"))             # vita/host/far_ticks.c
+         (b"L_9840C1D2:", b"quiet_ticks"), (b"L_9840C222:", b"quiet_later"),             # vita/host/far_ticks.c
+         (b"L_98AF54D2:", b"sound_film"))              # vita/host/sound_actors.c
+
+# The elements of ALAudio.dll's lists: its update of the voices asks for one through these about 70 times a voice. Written out where they are called.
+ELEMENTS = {b"98AF1DF0": b"eax = MEM32(esp) * 0x6Cu + MEM32(ecx); esp += 4;", b"98AF1E00": b"eax = (MEM32(esp) << 6) + MEM32(ecx); esp += 4;",
+            b"98AF2C10": b"ecx = MEM32(ecx); eax = ecx + MEM32(esp) * 4u; esp += 4;"}
+
+
+def elements(text):
+    return re.sub(rb"RECOMP_CALL_P\(sub_(" + b"|".join(ELEMENTS) + rb"),[^;]*;([^\n]*)\r?\n *RECOMP_FLAGS_IN\(\);", lambda m: ELEMENTS[m[1]] + m[2], text)
+
 
 # Functions of Core.dll that small_calls.h writes out. The second group gives a number on the x87 stack.
 SMALL = {"??0FVector@@QAE@XZ": "EMPTY", "??0FPlane@@QAE@XZ": "EMPTY", "??0FQuat@@QAE@XZ": "EMPTY", "??0FName@@QAE@XZ": "EMPTY", "??0FMatrix@@QAE@XZ": "EMPTY",
@@ -186,9 +197,9 @@ def one(job):
     text = x87_locals.apply_x87(protocol_transform.apply_protocol(source.read_bytes(), calls, module), plan)
     text = text.replace(b'#include "functions.h"', b'#include "' + module.encode() + b'/functions.h"', 1)
     for label, function in HOOKS:
-        if module == "engine":
+        if module in ("engine", "alaudio"):
             text = text.replace(label, label + b" { void " + function + b"(void); RECOMP_PUBLISH(0xFFu); " + function + b"(); RECOMP_RELOAD(0xFFu); }")
-    text = write_out(text, slots[module])
+    text = write_out(elements(text) if module == "alaudio" else text, slots[module])
     text = remember(without_clock(text, module))
     if not target.exists() or target.read_bytes() != text:
         target.write_bytes(text)
@@ -208,7 +219,7 @@ def remember(text):
 
 
 def digest(full):
-    h = hashlib.sha256(" ".join(sorted(full)).encode() + repr((HOOKS, SMALL, SMALL_NUMBERS, sorted(NOT_DIRECT))).encode() + SMALL_TEXT.read_bytes() + b"direct, copies, \r" + CALLED.read_bytes() + RENDERER_CLOCK + b"".join(sorted(CLOCK_STAYS)) + GAME_CLOCK + repr(sorted((m, sorted(a)) for m, a in STATISTICS.items())).encode())
+    h = hashlib.sha256(" ".join(sorted(full)).encode() + repr((HOOKS, ELEMENTS, SMALL, SMALL_NUMBERS, sorted(NOT_DIRECT))).encode() + SMALL_TEXT.read_bytes() + b"direct, copies, \r" + CALLED.read_bytes() + RENDERER_CLOCK + b"".join(sorted(CLOCK_STAYS)) + GAME_CLOCK + repr(sorted((m, sorted(a)) for m, a in STATISTICS.items())).encode())
     for tool in ("call_protocol", "protocol_transform", "x87_locals"):
         h.update((LIFTER / f"tools/{tool}.py").read_bytes())
     for m in modules():

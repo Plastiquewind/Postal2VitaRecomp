@@ -19,6 +19,7 @@ python tools/scene_check.py                               # builds build/boot/bo
 ```
 
 - A hand-written replacement of a game function is checked against the original in several levels before it goes to the console. The linker puts it in front (`WRAPPED` in `tools/boot.py`).
+- `--sound` with `tools/boot.py` writes what is heard to `build/NAME/sound.wav`; `docs/SOUND.md` has the other tests of sound.
 - Python scripts that build must be files, not standard input: they start further processes.
 
 ## Console

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import wave
 from pathlib import Path
 
 from PIL import Image
@@ -20,7 +21,7 @@ import runtime_header
 
 GAME = os.environ.get("POSTAL2_GAME", "C:/Program Files (x86)/Steam/steamapps/common/POSTAL2Complete")
 OUT, RUN = d.ROOT / "build/boot", d.ROOT / "build/run"
-HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "shaders", "blocks", "fast_load", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases",
+HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "shaders", "blocks", "fast_load", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis",
         "boot", "platform_linux")
 
 # Functions of the game that vita/host/fast_load.c, fast_view.c and shared_keys.c stand in front of.
@@ -30,7 +31,7 @@ WRAPPED = ("sub_9802A540", "sub_9805BAF0", "sub_98965620", "sub_98029D80", "sub_
            "sub_98B741D0", "sub_98B73CB0", "sub_98B73F40", "sub_98B73A20", "sub_98B81220", "sub_98B80F90", "sub_98494180", "sub_982F4FB0", "sub_984003C0", "sub_984F25A0", "sub_984DD110", "sub_983A7C60",
            "sub_98B82F00", "sub_98B82730", "sub_98B85060", "sub_98B83390",
            "sub_983FB7A0", "sub_983FB9C0", "sub_983C8BB0", "sub_98459420", "sub_983FD680", "sub_983A7FB0", "sub_983A88C0", "sub_983A65D0",
-           "sub_983A6E80", "sub_984B71B0", "sub_984026B0", "sub_9842AA10")
+           "sub_983A6E80", "sub_984B71B0", "sub_984026B0", "sub_9842AA10", "sub_98AF6050", "sub_98AF2D40", "sub_98406250")
 
 
 def quiet(command, **more):
@@ -104,7 +105,8 @@ def quoted(name, value):
 
 
 # Less to draw and compute than on the PC; the game's Performance menu changes them (docs/SPEED.md). 80 units are a metre.
-VITA_SETTINGS = {"GeneralFogEnd": 4800, "GeneralFogStart": 720, "SliderPawnGoal": 8, "bUseProjectors": False}
+# UsePrecache would load every sound of a level at its start, more than the memory holds.
+VITA_SETTINGS = {"GeneralFogEnd": 4800, "GeneralFogStart": 720, "SliderPawnGoal": 8, "bUseProjectors": False, "UsePrecache": False}
 
 
 def lighter(text):
@@ -151,6 +153,7 @@ def main():
                    help="console commands, `exit` (through a level exit) or `end`, each so many frames after the last")
     p.add_argument("--draw", action="store_true", help="use the game's Direct3D renderer; the step `shot NAME` saves a frame as build/RUN/NAME.png")
     p.add_argument("--no-build", action="store_true")
+    p.add_argument("--sound", action="store_true", help="with sound, which goes to build/NAME/sound.wav")
     p.add_argument("--travel", metavar="MAP", help="go on to this map as soon as the first one runs")
     args, more = p.parse_known_args()
     global RUN
@@ -169,13 +172,18 @@ def main():
     if args.travel:
         (RUN / "System/travel.txt").write_text(f"open {args.travel}\n")
         more.append("EXEC=travel.txt")
-    line = " ".join(["Postal2.exe", *args.arguments, "-lazy", "-nosound", "-norunaway", *more])
-    r = subprocess.run(["wsl", "-d", "Ubuntu", "--", "env", *os.environ.get("P2_ENV", "").split(), f"P2_SHOTS={d.wsl(RUN)}", f"P2_SHADERS={d.wsl(d.ROOT / 'build/shaders')}", f"P2_PROFILE={args.profile}", quoted("P2_COMMANDS", args.commands), quoted("P2_STEPS", args.steps), "timeout", "-k", "5", str(args.seconds), "prlimit", f"--nofile={os.environ.get('P2_FILES', '48')}", "nice", "-n", "19", d.wsl(os.environ.get("P2_BOOT") or OUT / "boot"),
+    line = " ".join(["Postal2.exe", *args.arguments, "-lazy", *([] if args.sound else ["-nosound"]), "-norunaway", *more])
+    r = subprocess.run(["wsl", "-d", "Ubuntu", "--", "env", *os.environ.get("P2_ENV", "").split(), f"P2_SHOTS={d.wsl(RUN)}", f"P2_SHADERS={d.wsl(d.ROOT / 'build/shaders')}", f"P2_PROFILE={args.profile}", *([f"P2_SOUND={d.wsl(RUN)}/sound.raw"] if args.sound else []), quoted("P2_COMMANDS", args.commands), quoted("P2_STEPS", args.steps), "timeout", "-k", "5", str(args.seconds), "prlimit", f"--nofile={os.environ.get('P2_FILES', '48')}", "nice", "-n", "19", d.wsl(os.environ.get("P2_BOOT") or OUT / "boot"),
                         d.wsl(d.ROOT / "generated/input"), d.wsl(GAME), d.wsl(RUN), line], capture_output=True,
                        creationflags=d.PROCESS)
     for shot in RUN.glob("*.ppm"):
         Image.open(shot).save(shot.with_suffix(".png"))
         shot.unlink()
+    if (RUN / "sound.raw").exists():
+        with wave.open(str(RUN / "sound.wav"), "wb") as out:
+            out.setparams((2, 2, 44100, 0, "NONE", ""))
+            out.writeframes((RUN / "sound.raw").read_bytes())
+        (RUN / "sound.raw").unlink()
     text = (r.stdout + r.stderr).decode("utf-8", "replace")
     at, names = names_of()
 

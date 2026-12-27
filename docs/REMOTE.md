@@ -17,6 +17,8 @@ and stay as they are.
 With the screen off, `launch` answers "Launched." but nothing starts (seen once, 26 December). `cmd "screen on; wait 2s; press ps; wait 200ms; release ps; wait 3s; launch
 PSTL00002"` helped; `vita_measure.py` now does this. The FTP server takes one client at a time: do not look at the log while another tool measures.
 
+The profiler stops the game when sound is on: start with `-nosound` for it (`SOUND.md`).
+
 A build with `P2_PHASES=1` also reads `ux0:data/postal2/go.txt`: a place, a weapon or a line for the console (`vita/host/phases.c`).
 
 `update` puts each file beside the one in use and swaps them once it is whole (27 December: the Vita's Wi-Fi lost up to 40 % of the packets for an hour). Files that were sent before are left out.

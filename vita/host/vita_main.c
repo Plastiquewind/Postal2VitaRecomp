@@ -6,6 +6,7 @@
 #include "phases.h"
 #include "sampler.h"
 #include "shared_keys.h"
+#include "sound.h"
 #include "splash.h"
 #include <kubridge.h>
 #include <malloc.h>
@@ -51,6 +52,7 @@ static void memory_line(const char *when)
              (unsigned)host_allocated >> 10, (unsigned)host_allocated_peak >> 10, (unsigned)guest_memory_used >> 10,
              (unsigned)d3d_texture_bytes >> 10, (unsigned)d3d_target_bytes >> 10, (unsigned)d3d_buffer_bytes >> 10);
     shared_report(0);
+    sound_report();
 }
 
 /* The words on the stack that point after a call: the callers, with some leftovers. */
@@ -265,6 +267,10 @@ int main(void)
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);
     main_thread = sceKernelGetThreadId();
+    /* The game has a processor of its own. The renderer's thread is tied to the second one and sound to the third; left to the system, the game was
+     * moved to the renderer's processor whenever sound was mixed, and the renderer waited until the game did (docs/SOUND.md). */
+    const int tied = sceKernelChangeThreadCpuAffinityMask(main_thread, SCE_KERNEL_CPU_MASK_USER_0);
+    if (tied < 0) host_log("the game's thread is not tied to a processor: %08X\n", (unsigned)tied);
 #ifdef PHASES
     SceUID pausing = sceKernelCreateThread("pauses", pauses, 0x10000100 - 11, 0x10000, 0, 0, NULL);
     if (pausing >= 0) sceKernelStartThread(pausing, 0, NULL);
@@ -286,7 +292,7 @@ int main(void)
     }
     /* After the words above: the game takes a map only as the first. -norunaway: the engine ends itself when a frame runs a million steps of
      * scripts, and starting a level with many people (LowerParadise3) takes more. */
-    strcat(line, " -lazy -nosound -norunaway");
+    strcat(line, " -lazy -norunaway");
     guest_command_line = line;
     host_log("command line: %s\n", line);
     host_exit(boot(FOLDER "system"));

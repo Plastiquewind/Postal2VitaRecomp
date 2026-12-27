@@ -14,6 +14,13 @@
 #define IMPORT_COLLECT 0x9886B76Cu
 #define KEEP_NATIVE 0x04000000u             /* RF_Native, as LoadMap itself collects */
 
+#define AUDIO 0x986EFF28u                   /* USound::Audio, the sound subsystem or 0 */
+#define STOP_SOUND 0x98AF77F0u              /* UALAudioSubsystem::StopSound(source) */
+#define SOURCES 0x7Cu                       /* its list: address and count; 0x6C bytes each, with the sound at 0 and the actor at 8 */
+#define SOURCE_SIZE 0x6Cu
+#define VIEWPORT 0x2Cu
+#define SET_VIEWPORT 0x78u                 /* in its table of methods */
+
 static uint32_t load_object;
 uint32_t host_level_loads;                  /* how often this was asked for a level */
 
@@ -67,10 +74,28 @@ static uint32_t clear_references(uint32_t package)
     return cleared;
 }
 
+/* The subsystem has two lists of the old level's actors: what plays, and what has a sound of its place. */
+static void quiet(void)
+{
+    const uint32_t audio = MEM32(AUDIO), none = 0;
+    if (!audio) return;
+    for (uint32_t i = 0; i < MEM32(audio + SOURCES + 4); ++i) {
+        if (!MEM32(MEM32(audio + SOURCES) + i * SOURCE_SIZE + 8)) continue;
+        g_ecx = audio;
+        guest_call(STOP_SOUND, 1, &i, 1);
+    }
+    g_ecx = audio;
+    /* SetViewport(NULL) empties the second. LoadMap ends with SetViewport(GetViewport()), which fills it anew. */
+    const uint32_t viewport = MEM32(audio + VIEWPORT);
+    guest_call(MEM32(MEM32(audio) + SET_VIEWPORT), 1, &none, 1);
+    MEM32(audio + VIEWPORT) = viewport;
+}
+
 static void release_old_levels(void)
 {
     uint32_t packages[8], count = old_levels(packages, 8), cleared = 0, before = host_allocated, keep = KEEP_NATIVE;
     if (!count) return;
+    quiet();
     for (uint32_t i = 0; i < count; ++i) cleared += clear_references(packages[i]);
     guest_call(MEM32(IMPORT_COLLECT), 1, &keep, 0);
     uint32_t left = old_levels(packages, 8);

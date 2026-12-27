@@ -81,7 +81,7 @@ says so ("still loaded"). None of the runs had one.
 | Skeletal meshes | 12 | |
 | Classes and other script objects | about 20 | |
 
-None of this is needed for one level to fit by the estimate above. It is the reserve if sound and picture need more.
+None of this is needed for one level to fit by the estimate above. It is the reserve if sound and picture need more. (Run 48: sound takes 8 to 16 MB outside the heap, and 26 to 34 MB stay free, see `SOUND.md`.)
 
 ## Tools
 
