@@ -335,13 +335,13 @@ ANSWER_(dev_SetCursorProperties, 4, 0)
 ANSWER_(dev_SetCursorPosition, 4, 0)
 ANSWER_(dev_ShowCursor, 2, 0)
 METHOD_(dev_Reset, 2) { return reset(ARGP(uint32_t, 1)); }
+uint32_t d3d8_frames;                       /* so far; also for fast_settings.c */
 METHOD_(dev_Present, 5)
 {
-    static uint32_t frames;
-    if (++frames <= 6) files_line("frame");
+    if (++d3d8_frames <= 6) files_line("frame");
     corners_draw();
     gpu_present(back_buffer);
-    if (frames == 5) blocks_started();
+    if (d3d8_frames == 5) blocks_started();
     return 0;
 }
 METHOD_(dev_GetBackBuffer, 4) { ++back_buffer->o.references; MEM32(ARG(3)) = ADDRESS(back_buffer); return 0; }

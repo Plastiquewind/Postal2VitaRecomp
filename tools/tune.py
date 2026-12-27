@@ -65,6 +65,9 @@ HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects
          (b"L_98477CE0:", b"scene_walk"), (b"L_984755DF:", b"scene_room"),               # vita/host/scene_walk.c
          (b"L_9840C1D2:", b"quiet_ticks"), (b"L_9840C222:", b"quiet_later"),             # vita/host/far_ticks.c
          (b"L_983EA78A:", b"zone_distances"),          # vita/host/fast_load.c
+         # vita/host/fast_settings.c
+         (b"L_980715E0:", b"settings_next"), (b"L_98075804:", b"settings_save"), (b"L_98072480:", b"settings_load"),
+         (b"L_98075AB0:", b"settings_child"), (b"L_98075AF3:", b"settings_saved"),
          (b"L_98075DDE:", b"save_begins"), (b"L_98076F24:", b"save_ends"), (b"L_98043480:", b"save_skip"),     # vita/host/fast_save.c
          (b"L_98AF54D2:", b"sound_film"))              # vita/host/sound_actors.c
 

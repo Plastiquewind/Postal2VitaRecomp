@@ -21,7 +21,7 @@ import runtime_header
 
 GAME = os.environ.get("POSTAL2_GAME", "C:/Program Files (x86)/Steam/steamapps/common/POSTAL2Complete")
 OUT, RUN = d.ROOT / "build/boot", d.ROOT / "build/run"
-HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "shaders", "blocks", "fast_load", "fast_save", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis",
+HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "shaders", "blocks", "fast_load", "fast_save", "fast_settings", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis",
         "boot", "platform_linux")
 
 # Functions of the game that vita/host/fast_load.c, fast_view.c and shared_keys.c stand in front of.

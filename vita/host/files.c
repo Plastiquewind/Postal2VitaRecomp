@@ -175,12 +175,42 @@ static int copy_file(const char *from, const char *to)
     return n == 0 ? 0 : -1;
 }
 
+/* The game loads a save from a copy, LoadMe_0.usa, so that the next save can take the place of the file while the level still
+ * reads from the old one. Copying 14 MB took 3.7 s on the Vita. So the copy is only noted: `stand_in` is its path and `lent`
+ * the save's, and who reads the first gets the second. Before the save itself is written over, moved or deleted, it gets the
+ * copy's name, which is quick, and those who read it go on there. */
+static char stand_in[900], lent[900];
+static void follow_save(const char *from, const char *to, int leave);     /* below, with the handles */
+static void lend_ends(int save_changes, int keep)       /* or the copy is written to, moved or deleted; keep: its contents matter */
+{
+    char from[900], to[900];
+    snprintf(from, sizeof from, "%s", lent);
+    snprintf(to, sizeof to, "%s", stand_in);
+    lent[0] = stand_in[0] = 0;
+    int fine = 1;
+    if (save_changes) {
+        unlink(to);
+        follow_save(from, to, 1);
+        fine = !rename(from, to) || !copy_file(from, to);
+        follow_save(from, fine ? to : from, 0);
+        if (fine && keep) fine = !copy_file(to, from);
+    } else if (keep) fine = !copy_file(from, to);
+    forget_data_folders();
+    host_log("files: %s %s%s\n", from, save_changes ? "is now " : "stays, and has no more stand-in ", save_changes ? to : "");
+    if (!fine) host_log("files: that failed, error %d\n", errno);
+}
+
 static int find_path(char *out, size_t size, const char *windows_path, int writing, int keep)
 {
     char full[520], original[900];
     const char *name = relative(full, sizeof full, windows_path);
     if (!name) { host_log("path outside the game's folder: %s\n", windows_path); return 0; }
     snprintf(out, size, "%s/%s", data_root, name);
+    if (lent[0]) {
+        const int copy = !strcasecmp(out, stand_in);
+        if (copy && !writing) { snprintf(out, size, "%s", lent); return 1; }
+        if (writing && (copy || !strcasecmp(out, lent))) lend_ends(!copy, keep);
+    }
     int changed = entry_at(out) != NULL;
     if (writing) {
         make_folders(out);
@@ -216,12 +246,26 @@ typedef struct {
     found_file *found;
     int64_t at;             /* a file's position */
     uint32_t cached;        /* names the file in the cache; 0 when it can change */
-    char *path;             /* for those in the cache, which may be closed (fd -1) in between */
+    char *path;             /* those in the cache may be closed (fd -1) in between, and others follow a save (follow_save) */
     uint32_t used, error;   /* error: of a write that failed */
     int64_t size;
 } handle;
 #define HANDLES 256
 static handle handles[HANDLES];
+/* Those who read the save: leave closes their file, for the renaming, and then they open it where it is. */
+static void follow_save(const char *from, const char *to, int leave)
+{
+    for (int i = 0; i < HANDLES; ++i) {
+        handle *h = &handles[i];
+        if (h->kind != A_FILE || h->cached || !h->path || strcasecmp(h->path, from)) continue;
+        if (leave) { if (h->fd >= 0) close(h->fd); h->fd = -1; continue; }
+        h->fd = open(to, O_RDONLY);
+        if (h->fd < 0) host_log("files: cannot open %s again: error %d\n", to, errno);
+        char *path = strdup(to);
+        free(h->path);
+        h->path = path;
+    }
+}
 #define NO_HANDLE 0xFFFFFFFFu
 
 static handle *new_handle(int kind, uint32_t *value)
@@ -482,11 +526,11 @@ static uint32_t open_handle(const char *name, uint32_t access, uint32_t how)
     if (writing && !file_path(path, sizeof path, name, 1, !truncate)) { guest_last_error = 3; return NO_HANDLE; }
     uint32_t value;
     handle *h = new_handle(A_FILE, &value);
+    h->path = strdup(path);
     if (in_data(path)) h->fd = open(path, (writing ? O_RDWR | O_CREAT : O_RDONLY) | (truncate ? O_TRUNC : 0), 0666);
     else {
         h->fd = -1;
         h->cached = blocks_file(path);
-        h->path = strdup(path);
         h->size = length;                   /* it opens when it is read */
     }
     if (h->fd < 0 && !h->cached) {
@@ -746,20 +790,56 @@ WINAPI_(FindClose, 1)
 }
 
 /* ----------------------------------------------------------------- changes */
+static int is_data_file(const char *name, const char *path)
+{
+    char full[520];
+    const char *part = relative(full, sizeof full, name);
+    const size_t n = strlen(data_root);
+    return part && !strncasecmp(path, data_root, n) && path[n] == '/' && !strcasecmp(path + n + 1, part);
+}
 /* A file that only the game's folder has cannot be deleted; say so as Windows does for a protected one. */
 static uint32_t delete_file(const char *name)
 {
     char path[900];
+    if (lent[0]) {
+        const int copy = is_data_file(name, stand_in);
+        if (copy || is_data_file(name, lent)) {
+            snprintf(path, sizeof path, "%s", lent);
+            lend_ends(!copy, 0);
+            if (copy || !entry_at(path)) return 1;
+            guest_last_error = 5;
+            return 0;
+        }
+    }
     if (!file_path(path, sizeof path, name, 0, 0)) { guest_last_error = 2; return 0; }
     if (!in_data(path) || unlink(path)) { guest_last_error = 5; return 0; }
     forget_data_folders();
+    return 1;
+}
+/* The copy of a save for loading: noted, not made. */
+static int lend(const char *source, const char *to)
+{
+    char full[520], path[900];
+    const char *part = relative(full, sizeof full, to), *name = part ? strrchr(part, '/') : NULL;
+    if (!part) return 0;
+    name = name ? name + 1 : part;
+    if (!matches("LoadMe_*.usa", name)) return 0;
+    snprintf(path, sizeof path, "%s/%s", data_root, part);
+    if (!strcasecmp(path, source)) return 0;
+    if (lent[0]) { if (!strcasecmp(lent, source) && !strcasecmp(path, stand_in)) return 1; lend_ends(0, strcasecmp(path, stand_in)); }
+    unlink(path);                           /* of a run that crashed */
+    forget_data_folders();
+    snprintf(stand_in, sizeof stand_in, "%s", path);
+    snprintf(lent, sizeof lent, "%s", source);
     return 1;
 }
 static uint32_t move_file(const char *from, const char *to, int keep)
 {
     char source[900], target[900];
     write_gathered();
+    if (!keep && lent[0] && (is_data_file(from, stand_in) || is_data_file(from, lent))) file_path(source, sizeof source, from, 1, 1);
     if (!file_path(source, sizeof source, from, 0, 0)) { guest_last_error = 2; return 0; }
+    if (keep && in_data(source) && lend(source, to)) return 1;
     if (!file_path(target, sizeof target, to, 1, 0)) { guest_last_error = 3; return 0; }
     int moved = !keep && in_data(source) && !rename(source, target);
     forget_data_folders();

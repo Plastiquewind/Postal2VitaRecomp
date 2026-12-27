@@ -95,6 +95,25 @@ from the game's files often have some (`suburbs-3` 395, `library1` 181, `Hospita
 On the PC a game that was loaded and saved again had the same 12,010 objects of the same classes both ways, and the next level change left the same
 objects and references. Hours of play from a loaded save were not tried.
 
+**The save is not copied** (`lend` in `files.c`). The engine loads `LoadMe_0.usa`, a copy, so that the next save can replace the file while the level
+still reads from the old one. Now the copy's name only stands for the save. Before the save is written over, moved or deleted, it is renamed to
+`LoadMe_0.usa`, and those who read it go on there.
+
+**The settings of the difficulty** (`fast_settings.c`). For each of the 14 the engine also wrote all settings of the class to the configuration, and had
+all classes that come from it read all of theirs again; that took most of the time. The first still does. The ones after it, in the same frame, write
+and read only what they set.
+
+| Run 65, two starts each, taking turns | Before | Now |
+| --- | --- | --- |
+| From the command to normal frames | 58.8 and 58.2 s | 52.4 and 51.8 s |
+| `LoadMap` itself, with the copy | 4.3 and 4.8 s | 0.4 and 0.4 s |
+| The 14 settings | 3.1 and 3.1 s | 0.8 and 0.8 s |
+
+On the PC, starting from other values in `Postal2.ini`, the defaults of the 12 classes were the same after each setting, and so were the files at the
+end. The save stayed the same byte for byte while it was loaded, and so did the renamed one. On the Vita a save was loaded, saved over and loaded
+again twice in one run (run 66). A crash in the moment between the renaming and the new save's move was not tried: the old save is then
+`System/LoadMe_0.usa`.
+
 ## The splash picture
 
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It
