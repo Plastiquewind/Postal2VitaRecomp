@@ -1,0 +1,579 @@
+# Speed on the Vita
+
+Measured on 2026-12-25 over Wi-Fi with `tools/vita_level.py` and `tools/vita_profile.py`, in `suburbs-3` (Monday, Home).
+
+| | before (run 12) | tuned (run 14) |
+|---|---|---|
+| New game: loading the level | about 270 s | 108 s |
+| Map screen at the start of the level | 150 ms a frame | 121 ms |
+| View at the start | not measured | 145-154 ms |
+| Yard with the house (510 draws, 63,000 triangles) | not measured | 340-370 ms |
+| Loading the automatic save | - | about 115 s; 90 to 95 s since run 15 |
+| Heap in use in the level | 251.5 MB (run 11) | 234.6 MB |
+
+Run 11 showed 410-425 ms a frame, but its place in the level is not known, so it cannot be set against one of these views.
+
+A frame is processor time: drawing takes 9 to 15 ms of it, waiting for the graphics chip nothing. The clocks are at the
+highest official setting (444 MHz).
+
+## What was changed
+
+- `tools/tune.py` rewrites the lifted code: calls save only the registers they need, and x87 values live in C variables
+  instead of an array that moved on every push. `P2_PLAIN=1` uses the lifter's own code. `difftest.py` finds two more
+  differing functions, both with two NaNs (see PHASE2.md).
+- The translated code is compiled with `-O2`, and loops no longer count their iterations (`vita/host/no_loop_count.h`).
+  Threads give way when the game asks for messages, sleeps or waits.
+- The first five libraries that `LoadLibrary` does not find are logged, not hundreds.
+- Saved games are read through 16 buffers of 16 KB (`read_piece` in `vita/host/files.c`).
+
+- `vita/host/fast_view.c` (run 16) replaces the test whether a box is in view. In the shed next to the start, facing the
+  wall, that test and `PlaneDot` took 30% of 324 ms a frame; afterwards a frame there took 231 ms. The two views were
+  not quite the same (the walk is steered by time), so part of the gain may come from that. On the PC 393,216 calls in the
+  level gave the same answer as the original (`#define FAST_VIEW_CHECK`).
+
+## Second round (runs 17 and 18)
+
+`tools/vita_measure.py`, 12 s of samples each, started directly in `suburbs-3`. "Turning" holds the right stick and so
+averages the views around the start. The profiler runs during all of them.
+
+| | standing at the start | turning |
+|---|---|---|
+| run 17, unchanged settings | 164 ms | not measured (the stick did not reach the game) |
+| run 18, unchanged settings | 160 ms | 273 ms |
+| run 18, medium settings | 135 ms | 156 ms |
+| run 17, light settings | 107 ms | 154 ms |
+
+The code changes since run 17 gain about 4 ms at the start view, which is close to the spread between runs. The settings gain far more.
+One run per row; in the medium run the camera had moved a little (`build/console/settings_compare.png`), so its 135 ms is approximate.
+
+- Medium (`build/console/ini/Postal2.medium.ini`): fog ends at 4800 (60 m) instead of 8000 (100 m) and starts at 720 instead of 1000,
+  8 people at most instead of 15, no projectors (projected shadows and lights). The trees at the start stay.
+- Light (`Postal2.light.ini`): fog from 600 to 4000 (50 m), and less detail in the world. The trees behind the shed and the bush disappear.
+- Medium is the default since 2026-12-26 (`VITA_SETTINGS` in `tools/boot.py`; the PC test runs use it too) and is on the Vita.
+  The game's Performance menu changes it. `build/console/ini/Postal2.original.ini` holds the earlier settings. Fog distance applies only where a zone uses the general fog.
+
+Check with medium as the default (2026-12-26): 162 ms turning. The level can begin in another place: this time it was the yard
+with the dog house, 176 ms standing. Compare "standing" numbers only when the pictures show the same view.
+
+New in `vita/host/fast_view.c`: spheres in view, points in volumes, matrix products, the actor filter's answer for hidden
+objects, an array set-up that called an empty function 128 times and more for every draw, and the renderer's memory copy.
+The first four were compared with the original on the PC in the level, without a wrong answer (565,248 calls for hidden
+objects). The last two have no such comparison; the level runs and looks right with them.
+
+## Code arranged by recorded runs (run 19)
+
+`tools/record.py` compiles the translated code with counters, plays three levels on the PC (home, town, mall: walking, turning,
+jumping, shooting) and writes `build/record/game.profdata`; `tools/vita_build.py` uses it when it is there (`P2_NO_COUNTS=1` without).
+Repeat it after the translated code changes. `core/functions_0031.c` has no counts: clang takes over five minutes for it.
+
+| medium settings | run 18 | run 19 |
+|---|---|---|
+| standing at the shed, with the profiler | 135 ms (camera slightly moved) | 132 ms |
+| standing at the shed, from the log | 135 to 142 ms (two values) | 129 to 134 ms |
+| turning | 156 and 162 ms | 172 ms |
+| memory pages (4 KB) that hold 80% of the samples | 94 | 53 |
+
+A gain of a few percent at most when standing. The turning numbers depend on where the camera points when, and show no gain. So where
+the code lies and how branches fall is not what limits a frame. Functions that no recording ran are now compiled for size and may be a
+little slower, should they matter elsewhere.
+
+Checks: `P2_GUIDED=1` makes `difftest.py` and `boot.py` use the same options and counts. 9,556 functions tested, the same 12 known
+differences as before; `suburbs-3` runs on the PC and the Vita.
+
+## Far objects are updated less often (run 22)
+
+`vita/host/far_ticks.c`. The game updates about 2,000 times a frame: some 1,000 idle things, mostly in people's pockets and twice each
+frame, and some 60 people. An object that is over 30 m from the player, was not drawn for a second and stands or walks now gets its
+update every second to fourth frame, with the time in between added, at most 0.4 s, which is the game's own limit. Falling and flying
+objects, doors, the player and what the player carries are left alone. `-everytick` in `args.txt` or on the command line turns it off.
+
+Same build and same view, without the profiler, medium settings, one run each:
+
+| | every update | far ones less often |
+|---|---|---|
+| standing at the shed | 109 to 119 ms | 104 ms |
+| turning | 163 and 172 ms | 147 and 148 ms |
+
+`FAR_TICKS_CHECK` compares the time that the game had for each object with what the object got: 1.7 million updates in three levels
+on the PC, nothing lost. The same people, objects and pictures as without it, apart from the weapons that the game deals at random.
+Not tried: fights with people over 30 m away behind the player's back. They think in steps of up to 0.4 s there.
+
+The first version was wrong and hid it well: the game also updates an empty level, Entry, in each frame, which the code took for a
+frame of its own. It lost time and never updated some objects.
+
+## All objects before each scene (run 25)
+
+`vita/host/scene_objects.c`. Before it draws, `984774B0` goes over all 4,193 objects of the level, asks which are wanted and hangs them
+on the lists of the level's parts. The loop is now written by hand, with the memory of the next objects fetched ahead; under 1% of the
+objects (rare flags) still go through the translated code. `tools/tune.py` puts the call into the translated loop (`HOOKS`).
+
+Medium settings, same view, normal build, one run each: standing 104 to 90-92 ms, turning 147 to 120-125 ms. Inside the timing build
+`scene` itself went from 14.3 to 5.4 ms.
+
+With `SCENE_OBJECTS_CHECK` the translated code does everything again and the lists are compared byte by byte: 2.4 million objects in
+three levels on the PC, no difference. Pictures of two runs cannot be compared for this: people walk about at random.
+
+## Preparing the draws (run 26)
+
+Before each of its about 330 draws the game's renderer (D3DDrv) works out a material's settings, compares all of Direct3D's settings
+with those already sent, and our side makes shaders' numbers and chip states of them. Three parts of that are new:
+
+- `vita/host/draw_states.c`: writing a material's pass into the wanted settings (`98B84580`), sending what changed (`98B856A0`), an
+  empty stage (`98B74B70`), and the six questions which kind of material it is (`98B741D0` and others). A class's kinds are kept.
+  Left out: the times and counts for the game's "stat" pages, which stay at zero for these parts.
+- `vita/host/d3d8.c` counts changes to its state by what depends on them (`version` in `d3d8.h`).
+- `gpu_draw` in `vita/host/gxm.c` makes shader keys, programs, uniforms, textures and states only when that count or the thing itself
+  changed. Uniforms go straight into the ring.
+
+| medium settings, same view, one run each | run 25 | run 26 |
+|---|---|---|
+| standing | 92, 90 ms | 78, 77 ms |
+| turning | 125, 120 ms | 111, 100 ms |
+
+Checked: with `DRAW_STATES_CHECK` the original did all of it too, in two outdoor levels and the mall on the PC, with no difference
+(in the two outdoor levels each more than 80,000 passes, 80,000 sendings and 490,000 questions; in the mall about a fifth of that).
+With `DRAW_CHECK`, on the Vita, everything kept from the draw before was made anew and compared: 262,000 draws, no difference. That
+check does not cover the pixels' uniforms, textures and chip states; for those there is only the picture, which looks right.
+
+Timing build, standing, 88 ms: D3DDrv's draw with our side 10.6 ms (was 16.6), its material step 7.7 ms (was 9.2). The timers inside
+our draw are part of the first number. Of the material step 2.7 ms are terrain (`98B7AA20`) and 1.1 ms plain textures (`98B7A3C0`).
+
+## The loop over the level's objects (run 27)
+
+`vita/host/far_ticks.c`, `quiet_ticks()` and `quiet_later()`. `ULevel::Tick` (`9840BF70`) updates about 1,850 objects in each frame. Some
+375 of them get no update at all, and 500 to 550 are plain things (carried weapons, telephones, doors) that run through six virtual
+functions, mostly to find that nothing is to be done. Both of its loops now do these by hand with the memory of the next ones fetched
+ahead: the one over all objects, and the one over things that waited for whoever carries them. People, minds and the player still go
+through the translated code. `-owntick` leaves the loops to the game, and updates everything as `-everytick` does.
+
+Runs differ by several ms because people walk at random, so both ways were measured in one run, in turns of 50 frames (timing build):
+
+| standing | the game's loops | by hand |
+|---|---|---|
+| level's update without the parts named elsewhere | 14.4, 14.4 ms | 12.5, 12.1, 11.9 ms |
+| frame | 84.3, 84.6 ms | 83.0, 82.4, 82.0 ms |
+
+So it gains about 2 ms of 80, far less than hoped. The normal build, one run: standing 78, 77 ms (run 26: 78, 77), turning 102, 101 ms
+(run 26: 111, 100). Timers around every update had made the loop look like 10 ms; most of that was the timers.
+
+Checked on the PC: with `QUIET_TICKS_CHECK` the game's own function does every plain object again and the objects are compared byte by
+byte: about 418,000 objects in three levels, no difference. The order of the updates is the game's by reading, not by a test.
+
+This check found a mistake of run 22: an owner that gets no updates itself (a volume, a person whose mind sleeps) lets its things have
+theirs only in every other frame. When far things were updated in every second frame, these could miss it each time, and the check of
+run 22 counted time as given that the thing never got. A turn that is missed now comes as soon as it can. `FAR_TICKS_CHECK` again: no time
+lost in three levels (515,000 updates in `suburbs-3`, 320,000 in the mall, 253,000 in `suburbs-1`).
+
+### What the scripts cost
+
+Timed on the Vita by function, standing, in a frame of 77 ms:
+
+| script | ms |
+|---|---|
+| `AWWrapHUD.PostRender`, the texts and pictures over the scene, one call | 12.0 |
+| `AWDudePlayer`: its state, `PlayerTick` | 1.6, 0.8 |
+| `SoundThing.Timer` | 0.5 |
+| `Pawn.UpdateEyeHeight`, `DoorMover.Tick` (57 calls) | 0.3 each |
+| all others | under 0.3 each |
+
+`PostRender` includes the drawing that it asks for. It is the largest single thing found in a frame so far, and was hidden in "drawing a
+frame" and the lines for D3DDrv.
+
+## The HUD and the vertices of skeletal meshes (run 28)
+
+The call `AWWrapHUD.PostRender` took 12.4 ms a frame. Timed by script function, native function and part of the engine, standing:
+
+| part of the call | ms |
+|---|---|
+| the weapon in hand (`P2Weapon.RenderOverlays`) | 7.5 |
+| - of it moving the vertices of its one mesh with the bones, and the rest of `9849F440` | 4.2 |
+| - of it 11 line checks | 1.4 |
+| the real HUD: icons, numbers, messages (`P2HUD.DrawHUD`) | 4.1, in about 100 small pieces, none above 0.5 |
+| the console command `get ... bWidescreenStretch`, whose answer nothing uses | 0.2 |
+
+So the largest piece was not the HUD but the engine's `98494180`, which moves the vertices of every skeletal mesh: also those of people.
+`vita/host/skin.c` does it with the vector unit, in the same order of sums. `9849F440` by itself went from 4.2 to 0.9 ms.
+
+Both ways in one run, in turns of 50 frames (timing build):
+
+| | the game's | vector unit |
+|---|---|---|
+| standing, drawing the skeletal mesh by itself | 4.2, 4.2 ms | 0.9, 0.9 ms (the first turn, 1.1, was just after loading) |
+| standing, frame | 86.9, 83.3 ms | 77.9, 78.0 ms (first turn 83.8) |
+| turning, drawing the skeletal meshes by itself | 5.0, 4.8, 4.6 ms | 1.1, 1.1 ms |
+
+Normal build, one run: standing 71, 71 ms (run 27: 78, 77), turning 88, 85 ms (run 27: 102, 101). The vertices explain 3 to 4 ms of
+that; the rest is the difference between runs.
+
+Checked on the PC with `SKIN_CHECK`: the original moves every mesh too and the results are compared bit for bit: 8.3 million vertices of
+14,500 meshes in three levels, no difference. Meshes that keep a copy of their vertices (`+19C`) go to the original; none did.
+
+`host_replace` had room for 32 functions and dropped any further one silently. It now has room for 96 and says so in the log.
+
+## Small calls, copies and turns (run 30)
+
+Step 4 of the plan, surfaces, people and objects, has no single slow part: timers and samples show it spread over dozens
+of functions. What they share are calls to tiny functions of Core.dll through a pointer: about 44,000 a frame in the yard,
+13,500 of them to the empty constructor of a vector. The way there and back cost far more than the few instructions.
+
+`tools/tune.py` now changes the translated code of all modules:
+
+- 27 of the smallest functions stand where they are called (`SMALL`, `SMALL_NUMBERS`, written in `tools/small_calls.h`).
+- The other calls into Core.dll name the function directly (25,538 places in the engine), without a look at the pointer.
+- `rep movsd` and `rep movsb` went word by word. From 32 bytes on, and without overlap, they are one `memcpy`.
+
+`vita/host/matrix.c` makes the matrix of a turn (`982F4FB0`, a hundred a frame) with the vector unit.
+
+Checked on the PC: the small functions against the originals on random numbers, infinite and NaN among them (step `small` of
+`vita/tests/scenario.c`: 877,741 compared, 0 wrong); the turns with `MATRIX_CHECK` in three levels (200,000 compared, 0 wrong);
+the copies only by running three levels, without a trap or fault. The way counts were recorded anew (`tools/record.py`), since
+clang ignores the counts of changed functions; do that after each change of `tune.py`.
+
+| ms a frame, two windows of 10 s | run 28 | run 30 | run 30, again |
+| --- | --- | --- | --- |
+| standing | 71, 71 | 64, 67 | 68, 64 |
+| turning | 88, 85 | 80, 75 | 90, 82 |
+
+Standing, 3 to 7 ms are gained. Turning differs as much between two runs of the same build as from run 28, so no gain is
+shown there. All changes and the new counts were measured together; how much each gives is not known.
+
+## Line checks (run 31)
+
+Step 5 of the plan. A line check (`ULevel::MultiLineCheck`, `984003C0`) asks what lies between two points: 20 a frame
+standing, 60 to 70 turning. Much of its time went by before anything was checked. `vita/host/line_checks.c`:
+
+- The check itself prepared room for 256 answers (12 KB) and called a function for each of 256 zones to find terrain (18 KB
+  of memory), each time. Now an answer is prepared when needed, and only the zones the model has are looked at.
+- The walk through a model's tree (`984F25A0`) by hand.
+- A square of terrain (`984DD110`, some 900 instructions) is passed over when the line stays above or below its corners.
+- The search for actors near a place (`983A7C60`, once a frame with a radius of 2,048) by hand, with memory fetched ahead.
+
+Checked with `LINE_CHECK_CHECK` in three levels on the PC, 0 wrong: 132,000 checks, 1.18 million walks, 240,000 squares, 600
+searches (those only in suburbs-3). Two fields of an answer are not the same: the original leaves primitive or item unset for
+some hits, so that they hold what other calls left on the stack. Here they are 0 and "none". The check marks the stack
+first, so it shows that only fields which were never set differ.
+
+Old and new taking turns within one run, build with timers, ms a frame:
+
+| | standing, old | new | turning, old | new |
+| --- | --- | --- | --- | --- |
+| line checks with all they call | 4.0 | 1.7 to 1.9 | 10.4 to 11.6 | 5.5 to 6.4 |
+| search for actors near | 1.5 to 1.8 | 0.8 to 1.1 | 1.8 | 1.4 |
+
+So 2.5 to 3 ms are gained standing and 4.5 to 6 turning.
+
+Normal builds, two windows of 10 s:
+
+| | standing | turning |
+| --- | --- | --- |
+| run 30, three runs | 64, 67; 68, 64; 66, 64 | 80, 75; 90, 82; 90, 83 |
+| run 31, first run | 74, 74 | 91, 78 |
+| run 31, again, right after run 30's third | 64, 61 | 82, 83 |
+
+The first run was slower as a whole, with the same draws and as many updates. Why is not known. Whole runs of one build can
+thus lie 10 ms apart: trust the comparison within a run.
+
+Left over: moving characters (`MoveActor`, about 20 a frame when turning) takes 6 to 7.7 ms by itself, without its line checks.
+
+## Where a frame goes, by the clock
+
+`vita/host/phases.c` (`P2_PHASES=1 python tools/vita_build.py`) times whole parts, and any translated function added to its list `LIST` (rewritten since; see "Busy places"). Standing at the shed, before the change above, 116 ms:
+
+| part | ms |
+|---|---|
+| level's update | 33 |
+| - of it people | 11 |
+| - of it things | 7 |
+| - of it the player | 6 |
+| drawing | 82 |
+| - of it D3DDrv, about 330 draws | 26 |
+| - of it choosing what to draw, scene and screen texts | 37, not divided further |
+| line checks (30 of them, in both) | 10 |
+
+The log's own lines of that run show half of these values, because it counted each of the two level updates as a frame. This table
+replaces shares taken from the profiler's column "with what it calls", which are guesses.
+
+In run 25 (timing build, 92 ms, standing), the parts by themselves:
+
+| part | ms | calls |
+|---|---|---|
+| `98B81B40`, D3DDrv's draw, with our Direct3D and GXM below it | 16.6 | 330 |
+| `98B83EB0`, D3DDrv | 9.2 | 330 |
+| level's update without the parts named elsewhere | 13.4 | 2 |
+| drawing a frame, not divided further | 6.9 | 1 |
+| line checks | 6.3 | 21 |
+| level's surfaces `984DFA20` | 5.7 | 1 |
+| scene `984774B0` | 5.4 | 1 |
+| objects `9846E520`, people `9849F440` | 4.7, 4.2 | |
+
+## What similar ports do
+
+Read on GitHub for ideas, no code taken. NFSCVita (Need for Speed Carbon, github.com/Swisha33/NFSCVita, `docs/STATUS.md`,
+`docs/OVERLAP-PLAN.md`) went from 2-6 to about 29 frames a second at 500 MHz: hot functions by hand, sound on a thread of its own,
+Direct3D calls replayed by a render thread, and the game's display call beside the next step of the game. Its way to the last one:
+record which memory both sides touch, first run the display call on the other core while the game waits, then let them overlap.
+No public Half-Life 2 or Fallout: New Vegas port was found there.
+
+## An open question
+
+Run 13 stopped once, without a trace in the log, some 20 s after an automatic save was loaded and just after a shader was
+compiled. Runs 14 to 16 loaded the save without that, run 15 also with the same shader compiled anew. Cause unknown.
+
+Run 18 stopped once too (2026-12-26, medium settings, `build/console/r18default_log.txt`): the log ends in the second in which
+`vita_profile.py` started, with no FAULT, TRAP or STANDSTILL line and no crash dump, and the app was gone. The next, identical
+run went through both profiles. The profiler takes a page of memory away from the game and is the first suspect, not proven.
+
+It happened again in run 21 (`build/console/r21p_log.txt`), once more in the second in which the profiler started. The two runs after
+it without the profiler went through. `vita_measure.py --no-profile` measures from the game's log alone; prefer it.
+
+## Where the time goes now
+
+In the yard no function takes more than about 7%. The largest besides the box test are small geometry functions: `98032990` (`FPlane::PlaneDot`), `980235A0` (moves a point through a matrix), `984F3260` (collision), then
+the renderer's `984774B0` and `9845BD30`. Candidates for the next round: write the small ones by hand with NEON and call
+them directly, and do less work per frame (view distance, detail, how often things far away think). Facing the shed's wall
+the game still draws the yard behind it: 647 draws, so leaving out what is hidden is worth a look.
+
+## How to repeat
+
+```
+python tools/vita_measure.py NAME --ini FILE --elf ELF    # about 5 minutes, most of it loading
+python tools/vita_level.py --update      # installs build/vita/eboot.bin and enters the level
+python tools/vita_profile.py             # 12 s of samples; --callers NAME, --elf for another build's symbols
+```
+
+The profiler's column "with what it calls" is rough: it reads old words on the stack too.
+
+## The renderer on the second core: what both sides touch (step 6, first stage)
+
+`tools/touch_record.py` builds the game with a recorder (`vita/tests/touch.c`) that notes each word of memory which the renderer (`D3DDrv`) and the
+rest of the game both use, and would use in another order if the renderer ran later. Recorded: town (24 drawings), mall (48), home (5, only half
+the walk within the time limit). Report: `build/touch/report.txt`. Home adds nothing to the other two but memory used again by the allocator.
+Not recorded: crowds and fights.
+
+The renderer is entered through one table of 26 methods at 98B8E4BC and the device's lock, unlock and present, about 2200 calls a drawing. If it
+has caught up before the next update begins, these are shared while drawing:
+
+- arguments and temporaries on the stack: copy with each call
+- one record of about 80 bytes that world sections write anew (984DFA20) and 98B7AA20 reads: copy with SetMaterial
+- changing vertices, about 550 words, through SetVertexStreams (98B83560); index lists through SetIndexBuffer (98B83390)
+- a few flags of materials (984103B0, 984EF570, 984EDC10, 98B73A20, 98B77370)
+- the allocator, the lookup of functions, exception frames; counters for statistics, which do not matter
+
+Time on the Vita (run32m, with timers), in ms:
+
+| | Update | Drawing | of it the renderer |
+| --- | --- | --- | --- |
+| Standing | 18 | 57 | 28-29 |
+| Turning | 30-35 | 58-62 | 28 |
+
+So the drawing splits almost evenly. Estimate, not measured: standing 61-64 to about 40-45, turning 83 to about 60-70, with 2-3 ms for handing
+the calls over and some for both cores using the memory at once. 33 ms needs more after that.
+
+## The renderer on the second core: how it works (step 6, run 35)
+
+`vita/host/second_core.c`. Between Lock and Unlock the game's thread writes the renderer's calls into a ring of 2 MB, and a thread on core 1 makes
+them in the same order. Unlock waits for the ring to run empty, so the renderer never works during the update. `-onecore` on the command line
+(or in `args.txt`) turns it off.
+
+- **Registers.** Each thread's are found through TPIDRURW (`recomp_cpu()` in `tools/runtime_header.py`), a thread register that programs may write
+  and the Vita keeps for each thread. A thread that runs translated code sets it first. Exception frames and the cache of found functions are
+  per thread too (`host_processor`). While both work, the caches at call sites (`void_resolve_site`) are not filled.
+- **Vertices, indices:** the game's thread asks the engine's objects and passes stand-ins with the answers, and the contents when they changed.
+- **Materials:** objects in the engine's `GGlobalTempObjects` and every ParticleMaterial are copied with SetMaterial. ParticleMaterials are not in
+  that list but emitters share them; without the copy, 33 pixels of `suburbs-1` were wrong.
+- **Answers** of four methods are worked out ahead. The second thread compares: a "wrong answers" count in the log other than 0 is a fault here.
+- Anything else waits for the ring and runs in the game's thread. In steady play that is about one call a frame. The log has a line every
+  300 frames.
+- The game's 8 MB at 99200000 must be claimed before the thread starts, or the thread's stack may land there (the first try of run 35).
+
+Checked on the PC with the game paused, so that both ways draw the same moment (steps `core 1` and `core 2` of `vita/tests/scenario.c`): every draw's
+state and vertices equal in 12 views of four levels, and pictures equal to the last pixel in `suburbs-1`, `Brewery` and the menu (the final build), and
+`suburbs-3` and `EastMall` (an earlier one).
+
+Measured on the Vita (run 35, ms a frame): standing 54 to 58 (was 61 to 66), turning 65 to 67 (was 77 to 83); left alone for 18,900 frames it stayed at
+50 to 52, with no fault and no wrong answer. Run 36, the same renderer with the level change repaired, was slower: standing 69 then 61, turning 71 then 69 (10 s each), for no known reason. The second thread is busy for 34 to 36 ms a frame and the game's thread waits 7 to 10 ms for it. So
+the renderer's own time is now the longer half of drawing: less work there, or letting it go on during the update, is what helps next.
+
+## Less work for the renderer (run 39)
+
+A build that measures (`P2_TRIAL=renderer python tools/vita_build.py`) changes between the old and the new way every 64 frames, times each of the
+renderer's methods in half of them, and writes "TRIAL" lines to the log every 512 frames.
+
+- **The clock.** One reading (`sceKernelGetProcessTimeWide`) takes 0.7 microseconds on the Vita. D3DDrv reads it at the start and end of nearly
+  every method, for the times on the game's "stat" pages. `tools/tune.py` (`without_clock`) leaves out all but the six places around
+  Lock, Unlock and Present. `gxm.c` notes its own times only while the profiler runs. The "stat" pages show nonsense for these times.
+- **By hand** (`vita/host/draw_calls.c`): keeping the state (`98B82F00`), taking it back (`98B82730`), vertices (`98B85060`), indices that change
+  (`98B83390`). Anything unusual goes to the original. With `DRAW_CALLS_CHECK` the original runs too and everything is compared.
+
+| standing in `suburbs-3`, two rounds of about 120 frames each | old | new |
+|---|---|---|
+| a frame, ms | 61.4, 57.4 | 51.8, 52.5 |
+| the game's thread waits for the renderer, ms | 8.2, 9.8 | 1.3, 2.2 |
+| the second core is at work or waits for calls, ms | 34.7, 33.9 | 31.0, 30.8 |
+| of that waiting for calls, ms | 11.6, 11.0 | 14.6, 14.0 |
+
+Microseconds a frame: vertices 2900 to 880, taking back 1630 to 570, changing indices 1410 to 580, keeping 590 to 350, draw 8770 to 7140,
+material 7410 to 6710.
+
+The installed build, ms a frame: standing 47 to 49 (run 37: 49 to 57), turning 66 to 67 (run 35: 65 to 67, so no gain shown there; old and new were
+not compared within one run while turning). No fault and no wrong answer.
+
+Checked on the PC: about 160,000 calls in `suburbs-3` and `Suburbs-1`, through a level exit, with no difference.
+
+The renderer now has nothing to do for almost half of its time, so making it faster still would give at most the 1 to 2 ms that are left of the
+waiting. The game's own thread decides the frame time.
+
+A replaced piece of code must stay a call of a function: with a plain `0` in place of the reading, clang reported that it no longer used the recorded counts
+of three functions.
+
+## The game's own clock readings (run 40)
+
+After run 39 the notes said 4,600 readings a frame, about 3 ms. That was wrong: the count included the frames in which the level still loaded. In steady
+play it is 1,270 a frame on the PC. On the Vita 560 were counted as the mean of the old and the new way, so the old one makes some 1,000: about 0.7 ms.
+
+17 functions make nearly all of them, for the "stat" pages (`STATISTICS` in `tools/tune.py`, 48 places). Checked in the original code: what they add
+to is only reset, added up and handed to those pages; nothing else uses it. They are left out. `983C3170`, which works out the game's time, and all others stay.
+
+`P2_TRIAL=game python tools/vita_build.py` builds the comparison: old and new take turns every 16 frames within one run. Means of 220 frames each, ms:
+
+| | rounds | old less new |
+|---|---|---|
+| standing in `suburbs-3` | 5 | 1.6, 0.5, 0.7, 0.7, 0.9 |
+| turning there | 3 | 0.5, -0.7, 1.3 (too uneven to show a gain) |
+
+The installed build: standing 49 to 53, turning 61 to 63, no fault and no wrong answer. Run 39 had 47 to 49 and 66 to 67: separate runs differ by more than
+this gain. A first try stood elsewhere, by the car, and had 63 to 65; look at the picture before comparing.
+
+On the PC a walk and a level exit to `Suburbs-1` ran without a fault. All changed functions still get their recorded counts.
+
+## Busy places (measured after run 40)
+
+The yard at the start of `suburbs-3` has 6 people within 30 m, the town up to 44. Untimed, the slowest of eight views in town took 66 to 75 ms, the others 50 to 65. With a
+pistol fired in the street and the police coming it was 97 to 107 ms, as in ordinary play (90 to 150). The renderer is not the limit: the game's thread waits 1 to 3 ms for it.
+
+Whole times in ms on the game's thread, from one run (`run41s`, about 2,000 timed calls a frame, which add some 3 ms):
+
+| | start | street, quiet | street, shooting |
+|---|---|---|---|
+| frame, timed | 49 to 53 | 79 | 85 to 105 |
+| level's update | 17 | 26 | 38 to 49 |
+| - scripts in it, by themselves | 5.7 | 6.2 | 10 to 16 |
+| - people (`AFPSPawn::Tick`) | 2 to 3 | 9.6 | 11 to 13 |
+| - their minds (`AController::Tick`) | 0.2 | 0.5 | 2 to 9 |
+| - line checks | 1.7 | 3.9 | 5 to 6 |
+| - search for actors near (`983A7C60`) | 0.7 | 1.6 | 2 to 7 |
+| drawing | 32 to 35 | 52 | 56 to 58 |
+| - the scene | 21 | 39 | 28 to 36 |
+| -- deciding what is seen (98477B79 to 98478230) | 5.6 | 12.9 | 10 to 13 |
+| -- list of objects (`scene_objects.c`) | 5.7 | 6.0 | 6.0 |
+| - `AWWrapHUD.PostRender` | 7 | 6.9 | 8, with a hint on the screen 20 |
+| - `InteractionMaster.Process_PostRender` | 2.4 to 3.6 | 3.5 | 3.5 to 6 |
+| `InteractionMaster.Process_Tick` | 3.0 | 3.0 | 3.0 |
+
+What stands out:
+
+- Targets of calls through pointers are looked up (`void_resolve`) 45,000 times a frame at the start, 54,000 to 59,000 in the street, up to 84,000 with shooting. One takes 72 ns at best: 3.2 to
+  6 ms a frame. The caches at the call sites are not filled while both threads work.
+- `P2WeaponSelector` works out where its cells go, and draws them, in every frame, also when it is out of sight below the screen. It is what its script shows to be the
+  main work of `Process_Tick` and `Process_PostRender` (not timed by itself): up to 5 to 8 ms.
+- The screen's texts are dear: a hint on the screen costs some 12 ms a frame.
+
+`tools/vita_profile.py` blamed `void_resolve` with 10 % and `scene_objects` with 9 %. It counts time for whatever next touches the guest's registers, so it only gives
+hints. `phases.c` was rewritten: the linker puts the timers in front of the functions (`--wrap`), so nothing is recompiled but one file; `go.txt` puts the player at a place, hands out a
+weapon or gives a line to the console. `python tools/vita_busy.py NAME` repeats the street. (On the PC the step `shot` gives black pictures at the moment; cause not looked for.)
+
+## Calls that remember, and the hidden weapon strip (run 42)
+
+- **Calls through pointers** (`RECOMP_RESOLVE_SITE`, `cpu.c`): each place in the code keeps where in `recomp_calls` the entry of its last target is. An entry never changes and the
+  place is one word, so both threads may use it at any time. With shooting, 11,000 calls a frame still look their target up; it was up to 84,000. Only the 2,425 functions of `tools/called.txt` have it, those that ran
+  while the counts were recorded: with it at all 70,000 places the code grew by 2.7 MB, now by 0.3.
+- **The strip of weapons** (`weapon_strip.c`) gets no turn while it waits below the screen. `-ownstrip` leaves it to the game. Pictures with and without are the same.
+
+Old and new took turns every 8 frames in one scene (`do trial 1`, `tools/vita_trial.py`; 60 frames each a round, without the first round after a jump), ms a frame:
+
+| | new | strip as before | calls as before |
+|---|---|---|---|
+| town street, looking east (2 rounds) | 58.8 | 62.6 | 62.5 |
+| town street, looking north (2 rounds) | 72.0 | 75.9 | 77.5 |
+| other end of town (3 rounds) | 50.9 | 55.4 | 55.7 |
+
+So about 4 ms each, some 8 together. "Calls as before" is slightly too slow, because the check that fails comes on top. With shooting, rounds differ by 40 ms and
+show nothing. Comparing two runs does not work either: the same code gave 58 and 64 ms in the same view.
+
+`vita_build.py` needed 25 GB of memory, a copy of the counts for each of 485 files; fixed.
+
+## What is in view (run 43)
+
+`vita/host/scene_walk.c` does the walk through the tree of the level (984774B0, from 98477CE0 on), which finds the parts of the level and the objects that are in view. The
+original looked at an object anew in each room that it is in: 2,100 looks and 5,700 tests against a volume a frame in the street. Now it is remembered within a frame that an object is
+seen, or out of view through a zone; a volume's planes are tested four at a time, with the same sums. Mirrors, portals, sky, terrain, see-through objects and lights stay with the
+translated code, one at a time (`HOOKS` in `tools/tune.py`).
+
+New and original in turns within one scene (`tools/vita_trial.py NAME 2`, 60 frames each a round, without the first round), ms a frame:
+
+| | new | original |
+|---|---|---|
+| town street, looking east (4 rounds) | 56.0 | 60.8 |
+| town street, looking north (4 rounds) | 64.6 | 69.3 |
+| other end of town (5 rounds) | 49.7 | 53.1 |
+
+So 3 to 5 ms. In all these rounds the new one was faster. With shooting there is no clear difference (105 and 107, rounds from 98 to 143). Looking north, the walk still takes 7 ms, and 2.7 ms more go
+into 75 records of moving objects (98459420, 35 us each: matrix, box and ball of each one, made anew in each frame).
+
+Checked on the PC (`tools/scene_check.py`): the original does each walk again, and all lists are compared: objects seen, walls, lights, open
+zones, further scenes, objects on their way down the tree. Ten levels, 1,800 walks with 61,000 objects, 0 wrong. Left out on purpose, walls were reported as different.
+
+## Records of objects that may move (run 44)
+
+For each object in view that is allowed to move the game makes a record in every frame (98459420: matrix, box, ball, light), some 75 in town. On the PC 95 % of those with a static mesh
+(pickups, doors, bottles, windows) came out as in the frame before. `vita/host/drawn_objects.c` takes matrix, box and ball again while place, turn, size, pivot and mesh are the
+same. The light is computed each time, since pickups glow. People, and what they carry, are left to the original.
+
+By the clock: 2.7 ms a frame before, 1.3 to 1.7 now. In turns within one scene (`tools/vita_trial.py NAME 3`, 51 rounds in three places, without the very first one) the new way was 1.2 ms faster on
+average, and in 38 rounds of 51. Checked with `tools/scene_check.py` in ten levels: 0 wrong of at least 46,000 records taken again.
+
+## Why fights are slow (measured after run 44)
+
+Four fights in the street of `suburbs-3` with a pistol, police coming (`tools/vita_fight.py`, logs `run45m`, `n`, `p`, `q`). The measuring build now also lists the slowest frames one by one (`SLOW`), how
+frame times spread (`FRAMES`), searches for actors by radius and by who asked (`NEAR`), and the stack when a frame lasts over 380 ms (`PAUSE`). A mean of 106 to 145 ms a frame, timed, hides three things:
+
+| | how often | cost |
+|---|---|---|
+| Clean-up of dead actors, `ULevel::CleanupDestroyed` (`983FD680`) | once 128 have died (sparks, marks, shells), every 75 to 150 frames of a fight | 570 ms at once |
+| A shot, `DudePlayer.Fire` | each shot | 60 to 200 ms, most of it searches |
+| Searches for actors near (`983A7C60`), shots included | 2 to 3 a frame, 7 to 19 in the frame of a shot | 12 to 20 ms a frame on average, 50 to 140 in a shot's frame |
+
+- **The clean-up** goes through every variable of every actor in the level, with several calls through pointers for each reference, to clear those that point to the dead.
+- **A search** with a radius of 2,048 takes 12 to 13 ms, with 2,000 about 7.5: it visits 4,000 to 5,000 cells of 256 units and finds some 390 actors, of which the scripts then want only people. A shot tells
+  everybody near about the noise and about the hit (`TimedMarker.NotifyControllersStatic`), and each police officer who is told may search as well.
+- Next: line checks 10 to 13 ms a frame (60 to 90 of them), scripts 11, putting the log through to the card up to 17 ms once a second on the game's own thread.
+- Not the game: stalls of 500 ms in `Viewport::Present` were the pictures taken by the script, one each.
+
+Proposed: (1) the clean-up by hand, with a list of the places of references for each class; (2) searches over one dense list of actors with their places, in the order that the game gives; (3) the log put through
+by the watching thread only. None of it is done yet.
+
+## Saving a game
+
+The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went
+from about 50 s to 27 s. What is left is the processor's work in Core's SavePackage; sampled on the PC, no single function stands out
+(`void_resolve` 14%, `980316A0` 10%). The recorded runs that decide what is compiled for speed (`tools/record.py`) should include a save.
+
+## Faults found by playing every level (after run 36)
+
+`ready_shaders.py collect` was the first run through all levels. Three did not get through:
+
+- **Light maps on the second core** (`MilitaryBase`, `TrainingCamp3`; about every second start). When the renderer first asks for a light map, the engine puts it
+  together in the frame's memory (9883F5E0), where the game's thread keeps its lists at the same time. `98B81F40` now runs in the game's
+  thread when its light map is new or changed. Found by write-protecting that memory and letting only the game's thread through; all levels
+  were then played with this trap, and nothing else came up.
+- **The touch buttons during a change of level** (since run 33): `corners_draw` looked for the player of a level that was gone already.
+  `far_ticks_forget()` is called before the old level goes.
+- **`LowerParadise3`**: the engine ends itself after a million steps of scripts in one frame, and starting this level takes more when all of its people
+  are there. The command line now has the engine's own `-norunaway`.
+
+## Faults found by playing (run 41)
+
+- **`TRAP 82102AE0` after 23 minutes** (`build/console/crash_run41_20261227.txt`): a timer's script asked who is near (`AActor::execCollidingActors`), and the search gave an actor that had been freed. Actors are
+  freed between frames, so it must have stayed in the lists of `FCollisionHash` when it was deleted: leaving, an actor looks into the cells of its present size and place. This is a conclusion from the
+  code; it could not be made to happen again. `stale_links.c` takes deleted actors out of the lists before they are freed and writes a line `STALE` with the kind of actor. No such line has come up yet.
+- **Half letters in the weapon strip**: `clipped_text.c`. The engine compares the height of a letter in its font with the box, not the height on the screen. Seen on the PC test too.

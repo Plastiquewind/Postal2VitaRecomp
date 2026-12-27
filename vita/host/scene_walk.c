@@ -1,0 +1,466 @@
+/* The second step of drawing a scene: which parts of the level and which objects are in view. FLevelSceneNode::Render
+ * (984774B0) walks through the tree of the level from 98477CE0 on, looks at each part's box and at each wall (98475C80), and in
+ * each room at each object that is in it (984754F0). In a busy street that is 380 rooms, 820 walls and 2,100 looks at objects,
+ * with 5,700 tests against a volume: 11 to 13 ms a frame on the Vita.
+ *
+ * tools/tune.py puts a call to scene_walk() at the head of the walk and one to scene_room() at the head of the loop over a
+ * room's objects. An object is in several rooms, and the original looks at it anew in each one until it is seen. Here it is
+ * remembered that an object is out of the view through a zone, for as long as no portal adds to the views into that zone.
+ * The numbers are computed with the same operations in the same order as in the original, four planes at a time. What is rare
+ * (mirrors, portals, sky, terrain, see-through objects, lights) is left to the translated code, one object or wall at a time;
+ * that is decided before anything is written.
+ *
+ * With SCENE_WALK_CHECK the translated code does everything again, and what came out is compared. */
+#include "shim.h"
+#include <arm_neon.h>
+#ifdef P2_SCENE_CHECK_BUILD
+#define SCENE_WALK_CHECK
+#endif
+
+void scene_walk(void);
+void scene_room(void);
+int scene_walk_original;                    /* leaves all to the translated code (phases.c, to compare) */
+
+/* Functions and data of the engine */
+#define ROOM 0x984754F0u                    /* (walk, room) */
+#define WALL 0x98475C80u                    /* (walk, node, its objects): the node and all in the same plane */
+#define DRAWN_OBJECT 0x982263C0u            /* FDynamicActor(object) */
+#define ADD_WALL 0x98228B4Du                /* section.(node, its objects) */
+#define VOLUMES 0x98590390u                 /* methods of the volumes into a zone; the ones known here: */
+#define IS_EDITOR 0x9886B2F4u               /* Engine's import: GIsEditor */
+#define MEMORY 0x9883F5E0u                  /* the frame's memory (FMemStack): top, end */
+#define PUSH_BYTES 0x9886B388u              /* Engine's import */
+/* FSceneNode */
+#define VIEWPORT 4u
+#define EYE 0x190u
+#define ZONE 0x1C4u                         /* the one that the eye is in, or 0 */
+#define NOT_ZONE 0x1C8u                     /* the one that is not shown */
+/* The walk's variables, a structure on the original's stack (EBP - F6C) */
+#define SCENE MEM32(walk)
+#define LEVEL MEM32(walk + 8)
+#define MODEL MEM32(walk + 0xC)
+#define DRAWN MEM32(walk + 0x10)            /* what is drawn of each object */
+#define IN_ROOM MEM32(walk + 0x14)          /* a list for each room */
+#define VIEWS(zone) (walk + 0x20 + 12 * (zone)) /* methods, list of volumes that show, list of volumes that hide */
+#define OPEN_ZONES (walk + 0xC20)           /* a list, then a bit for each */
+#define ZONE_BITS (walk + 0xC24)
+#define ROOM_LIGHTS MEM32(walk + 0xC4C)
+#define AT_NODE MEM32(walk + 0xC50)         /* a list for each node: objects that are in no room */
+#define SEEN (walk + 0xC54)
+#define SEEN_THROUGH (walk + 0xC58)
+#define SECTIONS MEM32(walk + 0xC5C)
+/* UModel, and FBspNode: plane, zones behind and in front at 10, then */
+#define NODES MEM32(model + 0x58)
+#define NODE_SIZE 0x90u
+#define BACK 0x38u                          /* the front one follows */
+#define SAME_PLANE 0x40u
+#define BALL 0x44u
+#define SURFACE 0x34u
+#define BOX 0x68u
+#define ZONES 0x6Cu                         /* a byte for each side */
+#define CORNERS 0x6Eu
+#define FLAGS 0x6Fu
+#define ROOMS 0x70u
+#define SECTION 0x78u
+
+static inline float32x4_t distance(float32x4x4_t plane, float32x4_t x, float32x4_t y, float32x4_t z)
+{
+    return vsubq_f32(vaddq_f32(vaddq_f32(vmulq_f32(y, plane.val[1]), vmulq_f32(x, plane.val[0])), vmulq_f32(z, plane.val[2])), plane.val[3]);
+}
+
+/* Bit 0: wholly outside of a plane. Bit 1: on a plane or outside. For one test only one of them matters. */
+static inline uint32_t bits(uint32x4_t beyond, uint32x4_t on)
+{
+    const uint32x4_t both = vorrq_u32(vandq_u32(beyond, vdupq_n_u32(1)), vandq_u32(on, vdupq_n_u32(2)));
+    uint32x2_t half = vorr_u32(vget_low_u32(both), vget_high_u32(both));
+    half = vorr_u32(half, vrev64_u32(half));
+    return vget_lane_u32(half, 0);
+}
+static const uint32_t first_ones[4][4] = {{~0u, ~0u, ~0u, ~0u}, {~0u, 0, 0, 0}, {~0u, ~0u, 0, 0}, {~0u, ~0u, ~0u, 0}};
+
+/* FConvexVolume: room for 32 planes, then their number. */
+static uint32_t box_outside(uint32_t volume, const float middle[3], const float half[3])
+{
+    const float *plane = (const float *)GPTR(volume);
+    int32_t left = (int32_t)MEM32(volume + 0x200);
+    const float32x4_t x = vdupq_n_f32(middle[0]), y = vdupq_n_f32(middle[1]), z = vdupq_n_f32(middle[2]);
+    const float32x4_t dx = vdupq_n_f32(half[0]), dy = vdupq_n_f32(half[1]), dz = vdupq_n_f32(half[2]);
+    uint32x4_t beyond = vdupq_n_u32(0), on = beyond;
+    for (; left > 0; left -= 4, plane += 16) {
+        const float32x4x4_t p = vld4q_f32(plane);
+        const float32x4_t d = distance(p, x, y, z);
+        const float32x4_t reach = vaddq_f32(vaddq_f32(vabsq_f32(vmulq_f32(p.val[1], dy)), vabsq_f32(vmulq_f32(dx, p.val[0]))), vabsq_f32(vmulq_f32(p.val[2], dz)));
+        uint32x4_t b = vcgtq_f32(d, reach), o = vcgtq_f32(d, vnegq_f32(reach));
+        if (left < 4) { const uint32x4_t valid = vld1q_u32(first_ones[left]); b = vandq_u32(b, valid); o = vandq_u32(o, valid); }
+        beyond = vorrq_u32(beyond, vandq_u32(b, o)); on = vorrq_u32(on, o);
+    }
+    return bits(beyond, on);
+}
+
+static uint32_t ball_outside(uint32_t volume, const float ball[4])
+{
+    const float *plane = (const float *)GPTR(volume);
+    int32_t left = (int32_t)MEM32(volume + 0x200);
+    const float32x4_t x = vdupq_n_f32(ball[0]), y = vdupq_n_f32(ball[1]), z = vdupq_n_f32(ball[2]), reach = vdupq_n_f32(ball[3]);
+    uint32x4_t beyond = vdupq_n_u32(0), on = beyond;
+    for (; left > 0; left -= 4, plane += 16) {
+        const float32x4_t d = distance(vld4q_f32(plane), x, y, z);
+        uint32x4_t b = vcgtq_f32(d, reach), o = vcgtq_f32(d, vnegq_f32(reach));
+        if (left < 4) { const uint32x4_t valid = vld1q_u32(first_ones[left]); b = vandq_u32(b, valid); o = vandq_u32(o, valid); }
+        beyond = vorrq_u32(beyond, vandq_u32(b, o)); on = vorrq_u32(on, o);
+    }
+    return bits(beyond, on);
+}
+
+/* 98479210 and 98479330: in one of the volumes that show, and not wholly inside of one that hides */
+static int sees_box(uint32_t views, uint32_t box)
+{
+    const float *const b = (const float *)GPTR(box);
+    const float middle[3] = {(b[3] + b[0]) * 0.5f, (b[4] + b[1]) * 0.5f, (b[5] + b[2]) * 0.5f};
+    const float half[3] = {b[3] - middle[0], b[4] - middle[1], b[5] - middle[2]};
+    uint32_t v = MEM32(views + 4);
+    while (v && (box_outside(MEM32(v), middle, half) & 1)) v = MEM32(v + 4);
+    if (!v) return 0;
+    for (v = MEM32(views + 8); v; v = MEM32(v + 4)) if (!(box_outside(MEM32(v), middle, half) & 2)) return 0;
+    return 1;
+}
+static int sees_ball(uint32_t views, uint32_t ball)
+{
+    const float *const b = (const float *)GPTR(ball);
+    uint32_t v = MEM32(views + 4);
+    while (v && (ball_outside(MEM32(v), b) & 1)) v = MEM32(v + 4);
+    if (!v) return 0;
+    for (v = MEM32(views + 8); v; v = MEM32(v + 4)) if (!(ball_outside(MEM32(v), b) & 2)) return 0;
+    return 1;
+}
+
+static inline uint32_t call(uint32_t function, uint32_t object, int count, const uint32_t *arguments, int pops)
+{
+    g_ecx = object;
+    return guest_call(function, count, arguments, pops);
+}
+
+static inline uint32_t room_for(uint32_t bytes)
+{
+    const uint32_t at = (MEM32(MEMORY) + 7) & ~7u;
+    if (at + bytes <= MEM32(MEMORY + 4)) { MEM32(MEMORY) = at + bytes; return at; }
+    return call(MEM32(PUSH_BYTES), MEMORY, 2, (uint32_t[]){bytes, 8}, 2);
+}
+/* A new item at the head of a list whose address stands at `head`. */
+static inline void put(uint32_t head, uint32_t what)
+{
+    const uint32_t item = room_for(8);
+    MEM32(item) = what;
+    MEM32(item + 4) = MEM32(head);
+    MEM32(head) = item;
+}
+
+static inline float side(uint32_t node, uint32_t place)
+{
+    const float *const n = (const float *)GPTR(node), *const p = (const float *)GPTR(place);
+    return ((p[1] * n[1] + p[0] * n[0]) + p[2] * n[2]) - n[3];
+}
+
+/* --------------------------------------------------------------- the objects of a room */
+/* For each object, by its number in the level: the walk in which it was looked at last; seen, or out of the view through these lists of volumes. */
+#define OBJECTS 16384u
+static struct { uint32_t walk, show, hide; } settled[OBJECTS];
+static uint32_t walks, this_walk;           /* the number of walks, and the one that is going on */
+static int usable;
+enum { ALL_SEEN = 1 };                      /* no list lies there */
+
+#define FETCH(address) __builtin_prefetch(GPTR(address))
+
+/* Goes through the list and returns the first item that the translated code must look at, or 0. */
+static uint32_t look_at(uint32_t walk, uint32_t zone, uint32_t item)
+{
+    const uint32_t views = VIEWS(zone), show = MEM32(views + 4), hide = MEM32(views + 8), drawn = DRAWN, objects = MEM32(LEVEL + 0x2C);
+    for (; item; item = MEM32(item + 4)) {
+        const uint32_t index = MEM32(item);
+        if (index >= OBJECTS) return item;
+        if (settled[index].walk == this_walk && (settled[index].show == ALL_SEEN || (settled[index].show == show && settled[index].hide == hide))) continue;
+        const uint32_t object = MEM32(objects + 4 * index);
+        /* a light; seen from one zone only (its name; 0 is none) */
+        if ((MEM8(object + 0x1DC) & 4) || MEM32(object + 0x1A0)) return item;
+        uint32_t d = MEM32(drawn + 4 * index);
+        if (!d) {
+            if (MEM8(object + 0x28) & 1) {                  /* does not move: what is drawn of it stays */
+                d = MEM32(object + 0xD4);
+                if (!d) return item;
+            } else {
+                d = room_for(0x80);
+                call(DRAWN_OBJECT, d, 1, &object, 1);
+            }
+            MEM32(drawn + 4 * index) = d;
+        }
+        settled[index].walk = this_walk;
+        settled[index].show = show;
+        settled[index].hide = hide;
+        if (!MEM32(d + 0x78)) {
+            if (!sees_box(views, d + 0x48)) continue;
+            if (MEM32(d + 0x7C) || (MEM8(object + 0x3F) == 0xB && MEM32(object + 0x188))) { settled[index].walk = 0; return item; }
+            put(SEEN, d);
+            MEM32(d + 0x78) = 1;
+        }
+        settled[index].show = ALL_SEEN;
+    }
+    return 0;
+}
+
+static void look_into(uint32_t walk, uint32_t room)
+{
+    const uint32_t scene = SCENE, model = MODEL, rooms = MEM32(model + 0xC0) + 20 * room;
+    const uint32_t zone = MEM32(scene + ZONE) ? MEM32(rooms) : 0, head = IN_ROOM + 4 * room;
+    if (zone == MEM32(scene + NOT_ZONE)) return;
+    if (zone < 256 && MEM32(VIEWS(zone)) == VOLUMES) {
+        const uint32_t first = MEM32(head), left = look_at(walk, zone, first);
+        if (left) {                                         /* from there on the original, which also does the room's lights */
+            MEM32(head) = left;
+            guest_call(ROOM, 2, (uint32_t[]){walk, room}, 0);
+            MEM32(head) = first;
+            return;
+        }
+    } else {
+        guest_call(ROOM, 2, (uint32_t[]){walk, room}, 0);
+        return;
+    }
+    uint32_t light = MEM32(rooms + 4);
+    if (light == 0xFFFFFFFFu) return;
+    for (light = MEM32(model + 0xCC) + 4 * light; MEM32(light); light += 4) {
+        const uint32_t shines = MEM32(MEM32(light) + 0xD0);
+        if (shines) put(ROOM_LIGHTS + 4 * room, shines);
+    }
+}
+
+/* At 984755DF: EAX is the item in the list of a room that comes next, EBX the walk. The translated code did one, or begins. */
+void scene_room(void)
+{
+    if (!usable || !g_eax) return;
+    const uint32_t zone = MEM32(g_ebp - 0x44), ebx = g_ebx;
+    if (zone >= 256 || MEM32(ebx + 0x20 + 12 * zone) != VOLUMES || MEM32(g_eax) >= OBJECTS) return;
+    g_eax = look_at(ebx, zone, g_eax);
+}
+
+/* -------------------------------------------------------------------------- the walls */
+#define SPECIAL 0x2C000080u                 /* mirror, portal, sky and the like */
+static void look_at_walls(uint32_t walk, uint32_t index, uint32_t objects)
+{
+    const uint32_t scene = SCENE, model = MODEL, zone = MEM32(scene + ZONE);
+    for (uint32_t node; index != 0xFFFFFFFFu; index = MEM32(node + SAME_PLANE)) {
+        node = NODES + index * NODE_SIZE;
+        FETCH(node + SURFACE); FETCH(node + SAME_PLANE);
+        const uint32_t surface = MEM32(model + 0x98) + (MEM32(node + SURFACE) << 6);
+        const uint32_t front = side(node, scene + EYE) > 0.0f, flags = MEM32(surface + 4);
+        if (!front && !(flags & 0x4000100) && zone) continue;
+        const uint32_t behind = MEM8(node + ZONES + front), views = VIEWS(zone ? behind : 0);
+        if (MEM32(views) != VOLUMES) break;
+        if (!sees_ball(views, node + BALL)) continue;
+        if ((flags & SPECIAL) || (flags & 1)) break;
+        if (behind == MEM32(scene + NOT_ZONE)) continue;
+        const uint32_t section = MEM32(node + SECTION);
+        if (section == 0xFFFFFFFFu || !(MEM32(MEM32(MEM32(scene + VIEWPORT) + 0x30) + 0x3F8) & 0x1000000)) continue;
+        const uint32_t material = MEM32(surface);
+        if (material && call(MEM32(MEM32(material) + 0x7C), material, 0, NULL, 0)) { put(SEEN_THROUGH, ~index); continue; }
+        const uint32_t walls = MEM32(SECTIONS + 4 * section);
+        if (!walls) break;                                  /* the first one of its kind */
+        call(ADD_WALL, walls, 2, (uint32_t[]){index, objects}, 2);
+    }
+    if (index != 0xFFFFFFFFu) guest_call(WALL, 3, (uint32_t[]){walk, index, objects}, 0);
+}
+
+/* --------------------------------------------------------------------------- the tree */
+/* FBspNode::ChildOutside */
+static inline uint32_t outside(uint32_t node, uint32_t front, uint32_t was)
+{
+    const int solid = MEM8(node + CORNERS) && !(MEM8(node + FLAGS) & 0x21);
+    return front ? was || solid : was && !solid;
+}
+
+static int node_in_view(uint32_t walk, uint32_t model, uint32_t node, uint32_t zone)
+{
+    const uint32_t box = MEM32(node + BOX);
+    if (zone) {
+        uint32_t open = 0;
+        for (uint32_t i = 0; i < 32; i += 4) open |= MEM32(node + 0x10 + i) & MEM32(ZONE_BITS + i);
+        if (!open) return 0;
+    }
+    if (box == 0xFFFFFFFFu) return 1;
+    const uint32_t at = MEM32(model + 0xA8) + 28 * box;
+    if (!zone) return sees_box(VIEWS(0), at);
+    for (uint32_t z = MEM32(OPEN_ZONES); z; z = MEM32(z + 4)) {
+        const uint32_t number = MEM32(z);
+        if ((MEM32(node + 0x10 + 4 * (number >> 5)) >> (number & 31) & 1) && sees_box(VIEWS(number), at)) return 1;
+    }
+    return 0;
+}
+
+/* The objects that are in no room go down the tree on their own, to one side or both. */
+static void hand_down(uint32_t node, uint32_t at_node, uint32_t lights, uint32_t item)
+{
+    uint32_t to[2];
+    for (uint32_t s = 0; s < 2; ++s) {
+        const uint32_t child = MEM32(node + BACK + 4 * s), room = MEM32(node + ROOMS + 4 * s);
+        to[s] = child != 0xFFFFFFFFu ? at_node + 4 * child : room != 0xFFFFFFFFu ? lights + 4 * room : 0;
+    }
+    for (; item; item = MEM32(item + 4)) {
+        const uint32_t drawn = MEM32(item);
+        int behind = 1, before = 1;
+        if (MEM8(MEM32(drawn) + 0x1CA) != 0x14) {
+            const float d = side(node, drawn + 0x14), reach = MEMF(drawn + 0x2C);
+            if (-reach > d) before = 0;
+            else if (d > reach) behind = 0;
+        }
+        if (before && to[1]) put(to[1], drawn);
+        if (behind && to[0]) put(to[0], drawn);
+    }
+}
+
+#define V(offset) MEM32(ebp - (offset))
+enum { NODE = 0, WAS_OUTSIDE = 4, NEXT = 8, NEXT_OUTSIDE = 0xC, NEXT_ROOM = 0x10, HALF_DONE = 0x14, ITEM = 0x18 };
+
+static uint32_t go(uint32_t ebp, uint32_t item, uint32_t bottom)
+{
+    const uint32_t walk = ebp - 0xF6C, scene = SCENE, model = MODEL, nodes = NODES, zone = MEM32(scene + ZONE);
+    while (item != bottom) {
+        item -= ITEM;
+        const uint32_t index = MEM32(item + NODE), node = nodes + index * NODE_SIZE;
+        uint32_t child, room, was;
+        if (!MEM32(item + HALF_DONE)) {
+            FETCH(node); FETCH(node + 0x38); FETCH(node + 0x60);
+            if (!node_in_view(walk, model, node, zone)) continue;
+            const uint32_t objects = MEM32(AT_NODE + 4 * index);
+            if (objects) hand_down(node, AT_NODE, ROOM_LIGHTS, objects);
+            /* the side of the eye first */
+            const uint32_t front = side(node, scene + EYE) > 0.0f;
+            was = MEM32(item + WAS_OUTSIDE);
+            MEM32(item + HALF_DONE) = 1;
+            MEM32(item + NEXT) = MEM32(node + 0x3C - 4 * front);
+            MEM32(item + NEXT_OUTSIDE) = outside(node, 1 - front, was);
+            MEM32(item + NEXT_ROOM) = MEM32(node + 0x74 - 4 * front);
+            item += ITEM;
+            child = MEM32(node + BACK + 4 * front);
+            room = MEM32(node + ROOMS + 4 * front);
+            was = outside(node, front, MEM32(item + WAS_OUTSIDE));      /* what an earlier item left there, as in the original; nothing uses it */
+        } else {
+            look_at_walls(walk, index, MEM32(AT_NODE + 4 * index));
+            child = MEM32(item + NEXT);
+            room = MEM32(item + NEXT_ROOM);
+            was = MEM32(item + NEXT_OUTSIDE);
+        }
+        if (child != 0xFFFFFFFFu) {
+            MEM32(item + NODE) = child;
+            MEM32(item + WAS_OUTSIDE) = was;
+            MEM32(item + HALF_DONE) = 0;
+            item += ITEM;
+        } else if (room != 0xFFFFFFFFu) {
+            look_into(walk, room);
+        }
+    }
+    return item;
+}
+
+static int can_go(uint32_t ebp)
+{
+    const uint32_t walk = ebp - 0xF6C;
+    if (MEM32(MEM32(IS_EDITOR)) || MEM32(VOLUMES + 4) != 0x9822394Au || MEM32(VOLUMES + 8) != 0x9822B12Cu) return 0;
+    if (!MEM32(SCENE + ZONE)) return MEM32(VIEWS(0)) == VOLUMES;
+    for (uint32_t z = MEM32(OPEN_ZONES); z; z = MEM32(z + 4)) if (MEM32(z) >= 256 || MEM32(VIEWS(MEM32(z))) != VOLUMES) return 0;
+    return 1;
+}
+
+#ifdef SCENE_WALK_CHECK
+/* Does the walk, notes what came out, takes all back, and compares when the translated code is through. */
+static struct { uint32_t to, size; uint8_t *kept; } pieces[64];
+static uint32_t piece_count, expected[8], frame_before[0x1100 / 4], quiet[OBJECTS], quiet_count, runs, wrong, items_seen;
+
+static void keep(uint32_t at, uint32_t size)
+{
+    if (piece_count == 64) { host_log("CHECK scene walk: too many pieces\n"); exit(1); }
+    pieces[piece_count].to = at; pieces[piece_count].size = size;
+    pieces[piece_count].kept = malloc(size);
+    memcpy(pieces[piece_count++].kept, GPTR(at), size);
+}
+static uint32_t mix(uint32_t h, uint32_t v) { h = (h ^ v) * 0x01000193u; return h ^ h >> 15; }
+
+/* A sum of each result, by what the lists hold and not where they lie. */
+static void sums(uint32_t walk, uint32_t out[8])
+{
+    const uint32_t model = MODEL;
+    for (int i = 0; i < 8; ++i) out[i] = 1;
+    for (uint32_t i = MEM32(SEEN); i; i = MEM32(i + 4)) { out[0] = mix(out[0], MEM32(MEM32(i))); }
+    for (uint32_t i = MEM32(SEEN_THROUGH); i; i = MEM32(i + 4)) out[1] = mix(out[1], (int32_t)MEM32(i) < 0 ? MEM32(i) : MEM32(MEM32(DRAWN + 4 * MEM32(i))));
+    for (uint32_t i = MEM32(walk + 0xC60); i; i = MEM32(i + 4)) {
+        const uint32_t s = MEM32(SECTIONS + 4 * MEM32(i));
+        out[2] = mix(mix(mix(out[2], MEM32(i)), MEM32(s + 0xC)), MEM32(s + 0x14) != 0);
+        for (uint32_t k = 0; k < MEM32(s + 8); ++k) out[2] = mix(out[2], MEM32(MEM32(s + 0x10) + 4 * k));
+    }
+    for (uint32_t r = 0; r < MEM32(model + 0xC4); ++r)
+        for (uint32_t i = MEM32(ROOM_LIGHTS + 4 * r); i; i = MEM32(i + 4)) out[3] = mix(mix(out[3], r), MEM32(MEM32(i)));
+    for (uint32_t i = 0; i < 9; ++i) out[4] = mix(out[4], MEM32(ZONE_BITS + 4 * i) * (i < 8));
+    for (uint32_t z = 0; z < 256; ++z)
+        for (uint32_t k = 4; k <= 8; k += 4) for (uint32_t i = MEM32(VIEWS(z) + k); i; i = MEM32(i + 4)) out[4] = mix(mix(out[4], z * 16 + k), MEM32(MEM32(i) + 0x200));
+    for (uint32_t i = MEM32(walk + 0xC48); i; i = MEM32(i + 4)) out[5] = mix(out[5], MEM32(MEM32(i) + ZONE));
+    for (uint32_t n = 0; n < MEM32(model + 0x5C); ++n)
+        for (uint32_t i = MEM32(AT_NODE + 4 * n); i; i = MEM32(i + 4)) out[6] = mix(mix(out[6], n), MEM32(MEM32(i)));
+    for (uint32_t n = 2; n < MEM32(LEVEL + 0x30); ++n) {        /* the first two are never drawn, and hold anything */
+        const uint32_t d = MEM32(DRAWN + 4 * n);
+        if (d) out[7] = mix(mix(mix(out[7], n), MEM32(d + 0x78)), MEM32(d + 0x48));
+    }
+}
+
+static void check(uint32_t ebp, uint32_t item, uint32_t bottom)
+{
+    const uint32_t walk = ebp - 0xF6C;
+    if (item == bottom) {                                   /* the translated code is through */
+        uint32_t real[8];
+        sums(walk, real);
+        for (uint32_t i = MEM32(SEEN); i; i = MEM32(i + 4)) ++items_seen;
+        ++runs;
+        for (int i = 0; i < 8; ++i) if (real[i] != expected[i] && ++wrong < 30) host_log("CHECK scene walk %u: result %d differs\n", (unsigned)runs, i);
+        if (runs % 50 == 0) host_log("CHECK scene walk: %u walks, %u wrong; %u objects seen in all\n", (unsigned)runs, (unsigned)wrong, (unsigned)items_seen);
+        return;
+    }
+    if (item != bottom + ITEM || MEM32(bottom + HALF_DONE) || MEM32(bottom)) return;     /* only at the beginning */
+    piece_count = quiet_count = 0;
+    /* What was there before. What the walk takes stays taken: what is drawn of an object may be remembered elsewhere. */
+    for (uint32_t c = MEM32(MEMORY + 0xC), first = 1; c; c = MEM32(c), first = 0) keep(c, first ? MEM32(MEMORY) - c : MEM32(c + 4) + 8);
+    memcpy(frame_before, GPTR(ebp - 0x1100), sizeof frame_before);
+    const uint32_t objects = MEM32(LEVEL + 0x2C), count = MEM32(LEVEL + 0x30);
+    for (uint32_t i = 0; i < count && i < OBJECTS; ++i) {
+        const uint32_t o = MEM32(objects + 4 * i);
+        quiet[i] = o && MEM32(o + 0xD4) ? MEM32(MEM32(o + 0xD4) + 0x78) : 0;
+    }
+    this_walk = ++walks;
+    usable = 1;
+    go(ebp, item, bottom);
+    usable = 0;
+    sums(walk, expected);
+    for (uint32_t i = 0; i < count && i < OBJECTS; ++i) {
+        const uint32_t o = MEM32(objects + 4 * i);
+        if (o && MEM32(o + 0xD4)) MEM32(MEM32(o + 0xD4) + 0x78) = quiet[i];
+    }
+    memcpy(GPTR(ebp - 0x1100), frame_before, sizeof frame_before);
+    for (uint32_t i = 0; i < piece_count; ++i) { memcpy(GPTR(pieces[i].to), pieces[i].kept, pieces[i].size); free(pieces[i].kept); }
+}
+#endif
+
+/* At 98477CE0: ECX is the top of the walk's own stack, EDX its bottom. */
+void scene_walk(void)
+{
+    const uint32_t ebp = g_ebp, item = g_ecx, bottom = g_edx;
+#ifdef SCENE_WALK_CHECK
+    if (can_go(ebp) || item == bottom) check(ebp, item, bottom);
+    g_ebp = ebp; g_ecx = item; g_edx = bottom;
+    return;
+#endif
+    usable = 0;
+    if (scene_walk_original || item == bottom || !can_go(ebp)) return;
+    const uint32_t ebx = g_ebx, esi = g_esi, edi = g_edi, before = this_walk;
+    this_walk = ++walks;
+    usable = 1;
+    go(ebp, item, bottom);
+    usable = 0;
+    this_walk = before;
+    V(0xF88) = bottom;
+    g_ebp = ebp; g_ebx = ebx; g_esi = esi; g_edi = edi; g_ecx = g_edx = bottom;
+}

@@ -1,0 +1,192 @@
+/* Which data would the game and its renderer both touch, if the renderer (D3DDrv) worked on another core and lagged behind?
+ * Built and run by tools/touch_record.py, on the PC only.
+ *
+ * Clang calls the functions here for every load and store of the translated code and the host's. For each word of memory the
+ * last read and write inside one of the renderer's methods is kept. When the game touches the word afterwards, the order matters:
+ *   late-read    the renderer read it, then the game wrote it: a renderer that lags would read the new value
+ *   late-write   the renderer wrote it, then the game wrote it
+ *   answer       the renderer wrote it, then the game read it: the game would have to wait
+ * What the game does before a method is called is harmless: the call comes after it. A drawing begins a new page: by then the
+ * renderer has caught up.
+ *
+ * Not seen: copies of whole structures that clang writes without memcpy, and answers in eax. */
+#include "shim.h"
+#include "d3d8.h"
+#include <stdio.h>
+
+#define SITE __builtin_return_address(0)
+#define METHODS(X) \
+    X(0, 98B82F00) X(1, 98B82730) X(2, 98B84B50) X(3, 98B85390) X(4, 98B81A00) X(5, 98B82BF0) X(6, 98B822F0) X(7, 98B83130) \
+    X(8, 98B83040) X(9, 98B81F40) X(10, 98B83A90) X(11, 98B84A60) X(12, 98B831F0) X(13, 98B83800) X(14, 98B84EE0) X(15, 98B83EB0) \
+    X(16, 98B84D60) X(17, 98B84B40) X(18, 98B85490) X(19, 98B85060) X(20, 98B83560) X(21, 98B838C0) X(22, 98B83390) X(23, 98B81B40) \
+    X(24, 98B820E0) X(25, 98B82050) X(26, 98B7E8F0) X(27, 98B80A90) X(28, 98B7EC50) X(29, 98B7F1C0) X(30, 98B80CC0)
+#define ALL 31
+
+typedef struct { uint32_t page, method; const void *reader, *writer; } word;
+static word *pages[1u << 20];
+static uint32_t drawing = 1, on, recorded;
+static int method = -1, in_drawing;
+static uint32_t entry_esp;
+static uint32_t calls[ALL];
+
+typedef struct { uint32_t kind, method, in_drawing, where; const void *game, *renderer; uint32_t count, drawings, last, example; } clash;
+static clash clashes[1u << 14];
+static uint32_t clash_count, lost;
+
+static word *word_at(uint32_t address, int make)
+{
+    word **page = &pages[address >> 12];
+    if (!*page) {
+        if (!make) return NULL;
+        on = 0;                                 /* calloc's own memset comes through here too */
+        *page = calloc(1024, sizeof(word));
+        on = 1;
+    }
+    return *page + (address >> 2 & 1023);
+}
+enum { HEAP, STACK };
+static void note(uint32_t kind, const word *w, const void *game, const void *renderer, uint32_t address)
+{
+    const uint32_t where = address >= g_esp - 64 && address - g_esp < 0x20000 ? STACK : HEAP;
+    uint32_t at = (ADDRESS(game) * 31 + ADDRESS(renderer) * 7 + kind + w->method * 101 + where) * 0x9E3779B1u >> 18;
+    for (;; at = (at + 1) & 0x3FFF) {
+        clash *c = &clashes[at];
+        if (!c->count) {
+            if (clash_count > 0x3800) { ++lost; return; }
+            ++clash_count;
+            *c = (clash){kind, w->method, (uint32_t)in_drawing, where, game, renderer, 0, 0, 0, address};
+        }
+        if (c->kind != kind || c->method != w->method || c->in_drawing != (uint32_t)in_drawing || c->where != where || c->game != game || c->renderer != renderer) continue;
+        ++c->count;
+        if (c->last != drawing) { c->last = drawing; ++c->drawings; }
+        return;
+    }
+}
+static inline int ours(uint32_t address, const void *frame)
+{
+    return address - (uint32_t)(uintptr_t)frame < 0x100000 || address - ADDRESS(&recomp_machine) < 0x1000;      /* C's stack, the registers */
+}
+static void touch(uint32_t address, uint32_t size, int write, const void *site)
+{
+    if (ours(address, __builtin_frame_address(0))) return;
+    for (uint32_t a = address & ~3u; a < address + size; a += 4) {
+        if (method >= 0) {
+            if (a < entry_esp && entry_esp - a < 0x40000) continue;     /* its own part of the stack */
+            word *w = word_at(a, 1);
+            if (w->page != drawing) { w->page = drawing; w->reader = w->writer = NULL; }
+            w->method = (uint32_t)method;
+            if (write) w->writer = site; else w->reader = site;
+        } else {
+            word *w = word_at(a, 0);
+            if (!w || w->page != drawing) continue;
+            if (!write) { if (w->writer) note(2, w, site, w->writer, a); continue; }
+            if (w->reader) note(0, w, site, w->reader, a);
+            if (w->writer) note(1, w, site, w->writer, a);
+            w->reader = w->writer = NULL;
+        }
+    }
+}
+void touch_range(const void *p, uint32_t size, int write);
+void touch_range(const void *p, uint32_t size, int write) { if (on) touch(ADDRESS(p), size, write, SITE); }
+
+#define HOOK(n) \
+    void __sanitizer_cov_load##n(void *p); void __sanitizer_cov_load##n(void *p) { if (on) touch(ADDRESS(p), n, 0, SITE); } \
+    void __sanitizer_cov_store##n(void *p); void __sanitizer_cov_store##n(void *p) { if (on) touch(ADDRESS(p), n, 1, SITE); }
+HOOK(1) HOOK(2) HOOK(4) HOOK(8) HOOK(16)
+
+void *__real_memcpy(void *, const void *, size_t); void *__wrap_memcpy(void *, const void *, size_t);
+void *__real_memmove(void *, const void *, size_t); void *__wrap_memmove(void *, const void *, size_t);
+void *__real_memset(void *, int, size_t); void *__wrap_memset(void *, int, size_t);
+void *__wrap_memcpy(void *to, const void *from, size_t n)
+{
+    if (on) { touch(ADDRESS(from), n, 0, SITE); touch(ADDRESS(to), n, 1, SITE); }
+    return __real_memcpy(to, from, n);
+}
+void *__wrap_memmove(void *to, const void *from, size_t n)
+{
+    if (on) { touch(ADDRESS(from), n, 0, SITE); touch(ADDRESS(to), n, 1, SITE); }
+    return __real_memmove(to, from, n);
+}
+void *__wrap_memset(void *to, int v, size_t n) { if (on) touch(ADDRESS(to), n, 1, SITE); return __real_memset(to, v, n); }
+
+/* Every function begins with a call of this: those the renderer runs are listed once. */
+static const void *functions[8192];
+static uint32_t function_count;
+void __sanitizer_cov_trace_pc_guard_init(uint32_t *from, uint32_t *to);
+void __sanitizer_cov_trace_pc_guard_init(uint32_t *from, uint32_t *to) { for (; from < to; ++from) *from = 1; }
+void __sanitizer_cov_trace_pc_guard(uint32_t *guard);
+void __sanitizer_cov_trace_pc_guard(uint32_t *guard)
+{
+    if (!on || method < 0 || *guard != 1 || function_count == 8192) return;
+    *guard = 2;
+    functions[function_count++] = SITE;
+}
+
+/* A draw reads its vertices and indices. Nothing is drawn, which saves time. */
+void __wrap_gpu_draw(const d3d_state *s, const d3d_draw *d);
+void __wrap_gpu_draw(const d3d_state *s, const d3d_draw *d)
+{
+    if (!on) return;
+    const uint32_t corners = d->primitive == 4 ? 3 * d->count : d->count + 2, low = d->index ? d->low : 0, used = d->index ? d->used : corners;
+    if (d->index) touch(ADDRESS(d->index) + d->first * d->index_size, corners * d->index_size, 0, SITE);
+    if (d->vertices) { touch(ADDRESS(d->vertices) + low * d->stride, used * d->stride, 0, SITE); return; }
+    const uint32_t base = d->index ? s->base_vertex : d->first;
+    for (uint32_t i = 0; i < D3D_STREAMS; ++i) {
+        const d3d_buffer *b = s->stream[i].buffer;
+        if (b && s->stream[i].stride) touch(ADDRESS(b->data) + (base + low) * s->stream[i].stride, used * s->stream[i].stride, 0, SITE);
+    }
+}
+
+static void run(int which, recomp_func_t original)
+{
+    if (!on || method >= 0) { original(); return; }
+    ++calls[which];
+    method = which;
+    entry_esp = g_esp;
+    original();
+    method = -1;
+}
+#define DEFINE(i, name) void sub_##name(void); static void method_##i(void) { run(i, sub_##name); }
+METHODS(DEFINE)
+
+void sub_983E3DE0(void);
+static void report(void)
+{
+    static const char *const kinds[] = {"late-read", "late-write", "answer"};
+    const uint32_t was = on;
+    on = 0;
+    host_log("TOUCH drawings %u, kinds of clashes %u, lost %u\n", (unsigned)recorded, (unsigned)clash_count, (unsigned)lost);
+#define NAMED(i, name) if (calls[i]) host_log("TOUCH_CALLS %d %s %u\n", i, #name, (unsigned)calls[i]);
+    METHODS(NAMED)
+    for (uint32_t i = 0; i < function_count; ++i) host_log("TOUCH_RUNS %08X\n", (unsigned)ADDRESS(functions[i]));
+    for (uint32_t i = 0; i < 1u << 14; ++i) {
+        const clash *c = &clashes[i];
+        if (c->count) host_log("TOUCH_CLASH %s %u %s %s %08X %08X %u %u %08X\n", kinds[c->kind], (unsigned)c->method, c->in_drawing ? "drawing" : "update", c->where == STACK ? "stack" : "heap",
+                               (unsigned)ADDRESS(c->game), (unsigned)ADDRESS(c->renderer), (unsigned)c->count, (unsigned)c->drawings, (unsigned)c->example);
+    }
+    on = was;
+}
+static uint32_t wanted;
+static void draw(void)
+{
+    if (wanted && !on) on = 1;
+    if (on) {
+        if (recorded == wanted || recorded == wanted / 2) report();     /* a run may not get to the end */
+        if (recorded++ == wanted) wanted = on = 0;
+    }
+    ++drawing;
+    in_drawing = 1;
+    sub_983E3DE0();
+    in_drawing = 0;
+}
+void touch_start(uint32_t drawings);
+void touch_start(uint32_t drawings) { wanted = drawings; }
+void touch_install(void);
+void touch_install(void)
+{
+    static int done;
+    if (done++) return;
+#define INSTALL(i, name) host_replace(0x##name##u, method_##i);
+    METHODS(INSTALL)
+    host_replace(0x9822317Fu, draw);
+}

@@ -1,0 +1,465 @@
+/* Times the parts of the game's own thread with a clock, when built with PHASES defined (`P2_PHASES=1 python tools/vita_build.py`), and
+ * puts the player at a chosen place, so that a scene can be measured again.
+ *
+ * vita_profile.py says in which function the game is, but its column of callers is a guess: old return addresses lie on the
+ * stack too. This one is exact for the functions listed here. The linker puts the covers in front of them (--wrap, see vita_build.py), so
+ * the game's code is the same as in the usual build. Calls within one C file are not seen, but for the scene's (vita_build.py makes a copy of that file). What the second core does is not timed.
+ *
+ * ux0:data/postal2/go.txt, "X Y Z YAW TIMED": the player goes there, and the log says so. YAW 0 to 65535. With TIMED 0 nothing is timed: that
+ * shows what the clock itself costs. "give Inventory.PistolWeapon" puts a weapon in the player's hand, "do SwitchWeapon 2"
+ * is a line for the console; "do ownstrip 1" leaves the strip of weapons to the game (weapon_strip.c).
+ * "do trial 1": the new ways, the strip as the game does it, and calls without memory (cpu.c) take turns every 8 frames; the log has the mean frame of each. "do trial 2": the same for scene_walk.c, "do trial 3" for drawn_objects.c. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
+#include "shim.h"
+#include "objects.h"
+#include "far_ticks.h"
+#include "phases.h"
+#include <stdio.h>
+
+#define FAR_MOVE 0x9822B66Du                /* ULevel::FarMoveActor(actor, x, y, z, only a test, no check, with what is attached) */
+int phases_go(const char *text)
+{
+    float to[3];
+    int yaw = 0, timed = 1;
+    if (sscanf(text, "%f %f %f %d %d", &to[0], &to[1], &to[2], &yaw, &timed) < 3) return -1;
+    uint32_t level, player = far_ticks_player(&level), pawn = player ? MEM32(player + 0x268) : 0;
+    if (!pawn) return -1;
+    uint32_t words[7] = {pawn, 0, 0, 0, 0, 0, 0};
+    memcpy(words + 1, to, sizeof to);
+    g_ecx = level;
+    const int moved = (int)guest_call(FAR_MOVE, 7, words, 1);
+    MEM32(player + 0xEC) = 0;               /* AActor::Rotation: pitch, yaw, roll */
+    MEM32(player + 0xF0) = (uint32_t)yaw;
+    MEM32(pawn + 0xF0) = (uint32_t)yaw;
+    host_log("GO %s: %s, now at %.0f %.0f %.0f\n", text, moved ? "moved" : "NOT moved", (double)MEMF(pawn + 0xE0), (double)MEMF(pawn + 0xE4), (double)MEMF(pawn + 0xE8));
+    return timed;
+}
+
+#undef __wrap_sub_984003C0                  /* here it is the timer */
+#undef __wrap_sub_983A7C60
+#undef __wrap_sub_984705D0
+#undef __wrap_sub_984F25A0
+#undef __wrap_sub_984413C0
+#undef __wrap_sub_98474500
+#undef __wrap_sub_98494180
+#undef __wrap_sub_983FB7A0
+#undef __wrap_sub_983FB9C0
+#undef __wrap_sub_98459420
+#undef __wrap_sub_983FD680
+
+#define FNAME_NEW 0x98002653u                   /* FName::FName(text, how) */
+#define FIND_FUNCTION 0x98001FAFu               /* UObject::FindFunctionChecked(name, global) */
+#define PROCESS_EVENT 0x98002DF1u               /* UObject::ProcessEvent(function, arguments, result) */
+#if defined(PHASES) || !defined(__vita__)
+#define FIGHTS
+static int fight;
+/* "do fight 1": the player stays healthy and has shots left, or a measured fight ends after a few seconds. */
+void phases_fight(void)
+{
+    if (!fight) return;
+    static uint32_t health, weapon, ammunition, amount;
+    uint32_t level;
+    const uint32_t player = far_ticks_player(&level), pawn = player ? MEM32(player + 0x268) : 0;
+    if (!pawn) return;
+    if (!health) {
+        health = object_variable("Pawn", "Health"); weapon = object_variable("Pawn", "Weapon");
+        ammunition = object_variable("Weapon", "AmmoType"); amount = object_variable("Ammunition", "AmmoAmount");
+        host_log("fight: health at %X, weapon %X, ammunition %X, amount %X\n", (unsigned)health, (unsigned)weapon, (unsigned)ammunition, (unsigned)amount);
+    }
+    /* what the cheat God sets, without its note in the saved game */
+    static uint32_t god_at, god_bit;
+    if (!god_at) { god_at = object_variable("Controller", "bGodMode"); god_bit = object_switch("Controller", "bGodMode"); host_log("fight: god at %X, bit %X\n", (unsigned)god_at, (unsigned)god_bit); }
+    if (god_at && god_bit) MEM32(player + god_at) |= god_bit;
+    if (!health || !weapon || !ammunition || !amount) return;
+    if ((int32_t)MEM32(pawn + health) > 0) MEM32(pawn + health) = 100;
+    const uint32_t held = MEM32(pawn + weapon), shots = held ? MEM32(held + ammunition) : 0;
+    if (shots && (int32_t)MEM32(shots + amount) < 50) MEM32(shots + amount) = 50;
+}
+#endif
+
+/* The player gets a weapon, as Inventory.PistolWeapon, and takes it in hand if it is the best one. */
+void phases_give(const char *class)
+{
+    static const wchar16 create[] = {'C','r','e','a','t','e','I','n','v','e','n','t','o','r','y',0};
+    static wchar16 text[100];
+    uint32_t level, player = far_ticks_player(&level), pawn = player ? MEM32(player + 0x268) : 0, name = 0;
+    if (!pawn) return;
+    const uint32_t naming[2] = {ADDRESS(create), 1};
+    g_ecx = ADDRESS(&name);
+    guest_call(FNAME_NEW, 2, naming, 1);
+    const uint32_t finding[2] = {name, 0};
+    g_ecx = pawn;
+    const uint32_t function = guest_call(FIND_FUNCTION, 2, finding, 1);
+    w_widen(text, class, 100);
+    const uint32_t length = (uint32_t)strlen(class) + 1;
+    uint32_t parameters[16] = {ADDRESS(text), length, length};
+    const uint32_t event[3] = {function, ADDRESS(parameters), 0};
+    g_ecx = pawn;
+    guest_call(PROCESS_EVENT, 3, event, 1);
+}
+
+#ifdef PHASES
+extern int scene_walk_original, drawn_objects_original;     /* scene_walk.c, drawn_objects.c */
+static int trial;                           /* new and old ways take turns: trial_frame */
+#endif
+/* A line for the game's console, as "SwitchWeapon 2". */
+void phases_command(const char *command)
+{
+    uint32_t level;
+#ifdef PHASES
+    if (!strncmp(command, "trial ", 6)) { trial = atoi(command + 6); return; }
+#endif
+#ifdef FIGHTS
+    if (!strncmp(command, "fight ", 6)) { fight = command[6] == '1'; return; }
+#endif
+    if (!strncmp(command, "ownstrip ", 9)) { weapon_strip_own = command[9] == '1'; host_log("COMMAND %s\n", command); return; }
+    if (!far_ticks_player(&level)) return;
+    /* the engine's client, its first viewport, and in that the part that takes commands */
+    const uint32_t viewport = MEM32(MEM32(MEM32(MEM32(level + 0x40) + 0x30) + 0x2C));
+    static wchar16 wide[300];
+    w_widen(wide, command, 300);
+    const uint32_t arguments[2] = {ADDRESS(wide), MEM32(0x980F0000u)};      /* GLog */
+    g_ecx = viewport + 0x2C;
+    guest_call(MEM32(MEM32(g_ecx)), 2, arguments, 1);
+}
+
+#ifndef PHASES
+void phases_install(void) {}
+#else
+
+/* name of the translated function, what it is; vita_build.py reads this list */
+#define LIST(X) \
+    X(sub_9840BF70, "ULevel::Tick") \
+    X(sub_983E3DE0, "UGameEngine::Draw") \
+    X(sub_9845DC30, "camera's view") \
+    X(sub_9845F2C0, "level's view") \
+    X(sub_9845D480, "actor's view (shadow)") \
+    X(sub_9848E100, "shadow texture") \
+    X(sub_984774B0, "scene") \
+    X(sub_9846E520, "actor setup 6E520") \
+    X(sub_9845EE60, "FDynamicActor::Render") \
+    X(sub_984DFA20, "terrain, draw") \
+    X(sub_9842DB90, "emitter, draw") \
+    X(sub_98419810, "UModel::Render") \
+    X(sub_9849F440, "skeletal mesh, draw") \
+    X(sub_98497A90, "skeletal mesh, pose") \
+    X(sub_984F9230, "vertex mesh, draw") \
+    X(sub_984F66C0, "vertex mesh, pose") \
+    X(sub_983FB8B0, "before drawing, menus") \
+    X(sub_983C9080, "UCanvas::DrawTile") \
+    X(sub_9840B370, "AActor::Tick") \
+    X(sub_98C49D40, "AFPSPawn::Tick") \
+    X(sub_9840B5E0, "AController::Tick") \
+    X(sub_9840BB70, "APlayerController::Tick") \
+    X(sub_9842DE30, "AEmitter::Tick") \
+    X(sub_98444CC0, "APawn::performPhysics") \
+    X(sub_98C4BE40, "AFPSPawn::performPhysics") \
+    X(sub_98444840, "AActor::performPhysics") \
+    X(sub_9844AB40, "APawn::physWalking") \
+    X(sub_984A3740, "skeletal UpdateAnimation") \
+    X(sub_984FA7A0, "vertex UpdateAnimation") \
+    X(sub_983BA720, "AActor::UpdateAnimation") \
+    X(sub_983FEFE0, "MoveActor") \
+    X(sub_983FE2D0, "FarMoveActor") \
+    X(sub_984026B0, "SingleLineCheck") \
+    X(sub_984010B0, "MultiPointCheck") \
+    X(sub_983A69F0, "encroachment check") \
+    X(sub_9847A4C0, "findPathToward") \
+    X(sub_983CC370, "LineOfSightTo") \
+    X(sub_9848D1A0, "VisibleCollidingActors") \
+    X(sub_98488BB0, "RadiusActors") \
+    X(sub_98452230, "AProjector::Attach") \
+    X(sub_983B85E0, "AActor::ProcessEvent") \
+    X(sub_984807B0, "AActor::ProcessState") \
+    X(sub_98402B10, "SpawnActor") \
+    X(sub_98A85360, "WindowsViewport::Lock") \
+    X(sub_98A874A0, "WindowsViewport::Unlock") \
+    X(sub_983C1DC0, "Viewport::Lock") \
+    X(sub_983C3040, "Viewport::Unlock") \
+    X(sub_983C2080, "Viewport::Present") \
+    X(sub_98459100, "camera, made") \
+    X(sub_9838B870, "PlayerCalcView") \
+    X(sub_9806EBB0, "CollectGarbage") \
+    X(sub_98056D80, "UObject::ProcessEvent") \
+    X(scene_objects, "scene: list of objects") \
+    X(sub_98462140, "wall, added") \
+    X(sub_984754F0, "scene: 754F0") \
+    X(sub_98479210, "scene: 79210") \
+    X(sub_98475C80, "scene: 75C80") \
+    X(sub_98476FF0, "scene: 76FF0") \
+    X(sub_98479330, "scene: 79330") \
+    X(sub_98417E30, "scene: 17E30") \
+    X(sub_984EF8C0, "scene: EF8C0") \
+    X(sub_98389380, "scene: 89380")
+/* these have a cover of our own already, which vita_build.py renames to own_... */
+#define OWN(X) \
+    X(sub_984003C0, "MultiLineCheck") \
+    X(sub_983A7C60, "search for actors near") \
+    X(sub_984705D0, "own: 705D0") \
+    X(sub_984F25A0, "own: F25A0") \
+    X(sub_984413C0, "own: 413C0") \
+    X(sub_98474500, "own: 74500") \
+    X(sub_98494180, "own: 94180") \
+    X(sub_983FB7A0, "screen texts, menus") \
+    X(sub_983FB9C0, "MasterProcessTick") \
+    X(sub_983FD680, "clean-up of dead actors") \
+    X(sub_98459420, "drawn object, made")
+
+#define COUNT_ONE(fn, name) +1
+enum { LISTED = 0 LIST(COUNT_ONE), PARTS = LISTED OWN(COUNT_ONE) };
+#define NAME_ONE(fn, name) name,
+static const char *const names[] = { LIST(NAME_ONE) OWN(NAME_ONE) };
+enum { UPDATE, DRAWING, ELSE, ROOTS };
+static const char *const root_names[ROOTS] = {"update", "drawing", "else"};
+#define PART_ONE(fn, name) PART_##fn,
+enum { LIST(PART_ONE) OWN(PART_ONE) };
+
+static struct { uint64_t whole, inner; uint32_t calls; } parts[ROOTS][PARTS];
+static struct { int part, step; uint64_t began, inner, step_began, step_inner; } stack[64];
+enum { STEPS = 48 };
+static uint64_t steps[STEPS];               /* the scene's own time between the places where the game reads the clock */
+static uint8_t open[PARTS], often[PARTS];   /* often: called very often */
+static int depth, root = ELSE, on = 1, on_next = 1;
+static uint32_t frames;
+static uint64_t since;
+static volatile int place_waits;
+static char place[100];
+
+/* What scripts cost, by the function that the engine calls. */
+extern uint32_t resolved, resolved_slowly;  /* cpu.c */
+static struct { uint32_t function, calls; uint64_t us; } scripts[1024];
+static void script_took(uint32_t function, uint64_t us)
+{
+    uint32_t at = (function * 0x9E3779B1u) >> 22;
+    for (int i = 0; i < 1024 && scripts[at].function && scripts[at].function != function; ++i) at = (at + 1) & 1023;
+    if (scripts[at].function && scripts[at].function != function) return;
+    scripts[at].function = function; ++scripts[at].calls; scripts[at].us += us;
+}
+static void script_report(uint32_t n)
+{
+    for (int k = 0; k < 16; ++k) {
+        int most = 0;
+        for (int i = 1; i < 1024; ++i) if (scripts[i].us > scripts[most].us) most = i;
+        if (scripts[most].us / n < 60) break;
+        char name[64], of[64] = "";
+        object_name(name, scripts[most].function);
+        if (OWNER(scripts[most].function)) object_name(of, OWNER(scripts[most].function));
+        host_log("  script %s.%s %u us, %.1f calls\n", of, name, (unsigned)(scripts[most].us / n), (double)scripts[most].calls / n);
+        scripts[most].us = 0;
+    }
+}
+
+/* The slowest frames of each stretch, one by one: a mean hides what happens once in ten frames. */
+extern uint32_t host_log_us, host_log_lines;    /* platform_vita.c */
+enum { SLOWEST = 4, SCRIPTS_IN_FRAME = 96 };
+typedef struct { uint32_t us, number, log_us, log_lines, itself[ROOTS][PARTS], calls[ROOTS][PARTS]; struct { uint32_t function, calls, us; } script[SCRIPTS_IN_FRAME]; int scripts; } one_frame;
+static one_frame slowest[SLOWEST], this_frame;
+static uint64_t frame_began;
+uint64_t phases_frame_began(void);
+uint64_t phases_frame_began(void) { return on && fight ? frame_began : 0; }
+static uint32_t spread[8];
+static const uint16_t spread_to[8] = {50, 60, 70, 85, 100, 130, 200, 65535};     /* ms */
+static void frame_script(uint32_t function, uint64_t us)
+{
+    int i = 0;
+    while (i < this_frame.scripts && this_frame.script[i].function != function) ++i;
+    if (i == SCRIPTS_IN_FRAME) return;
+    if (i == this_frame.scripts) { ++this_frame.scripts; this_frame.script[i].function = function; }
+    ++this_frame.script[i].calls; this_frame.script[i].us += (uint32_t)us;
+}
+static void frame_done(void)
+{
+    const uint64_t now = host_ticks_us();
+    if (frame_began) {
+        this_frame.us = (uint32_t)(now - frame_began);
+        this_frame.number = frames;
+        this_frame.log_us = host_log_us; this_frame.log_lines = host_log_lines;
+        int i = 0, least = 0;
+        while (this_frame.us / 1000 >= spread_to[i] && i < 7) ++i;
+        ++spread[i];
+        for (i = 1; i < SLOWEST; ++i) if (slowest[i].us < slowest[least].us) least = i;
+        if (this_frame.us > slowest[least].us) slowest[least] = this_frame;
+    }
+    host_log_us = host_log_lines = 0;
+    memset(&this_frame, 0, sizeof this_frame);
+    frame_began = host_ticks_us();
+}
+/* Searches for actors near, by radius and by who asked. */
+static struct { uint32_t from, calls, found, cells; float radius; uint64_t us; } near[64];
+static uint32_t current_function;                /* the script that the engine called last */
+static void near_took(uint32_t from, float radius, uint32_t list, uint32_t us)
+{
+    int i = 0;
+    while (i < 64 && near[i].calls && (near[i].from != from || near[i].radius != radius)) ++i;
+    if (i == 64) return;
+    const uint32_t side = (uint32_t)(radius / 128.0f) + 1;
+    near[i].from = from; near[i].radius = radius; ++near[i].calls; near[i].us += us; near[i].cells = side * side * side;
+    for (uint32_t n = 0; list && n < 10000; ++n, list = MEM32(list)) ++near[i].found;
+}
+static void frame_report(void)
+{
+    for (int i = 0; on && i < 64; ++i) if (near[i].us >= 5000)
+        { char who[64] = "none"; if (near[i].from) object_name(who, near[i].from); host_log("  NEAR radius %.0f for %s: %u calls, %u us each, about %u cells, %u found\n", (double)near[i].radius, who, (unsigned)near[i].calls,
+                 (unsigned)(near[i].us / near[i].calls), (unsigned)near[i].cells, (unsigned)(near[i].found / near[i].calls)); }
+    memset(near, 0, sizeof near);
+    host_log("FRAMES under 50 ms %u, 60 %u, 70 %u, 85 %u, 100 %u, 130 %u, 200 %u, longer %u\n", (unsigned)spread[0], (unsigned)spread[1], (unsigned)spread[2], (unsigned)spread[3], (unsigned)spread[4],
+             (unsigned)spread[5], (unsigned)spread[6], (unsigned)spread[7]);
+    for (int s = 0; on && s < SLOWEST; ++s) {
+        one_frame *f = &slowest[s];
+        host_log("SLOW frame %u: %u us; log %u us, %u lines\n", (unsigned)f->number, (unsigned)f->us, (unsigned)f->log_us, (unsigned)f->log_lines);
+        for (int r = 0; r < ROOTS; ++r) for (int i = 0; i < PARTS; ++i)
+            if (f->itself[r][i] >= 2000) host_log("  s %-7s %-26s %7u %5u\n", root_names[r], names[i], (unsigned)f->itself[r][i], (unsigned)f->calls[r][i]);
+        for (int i = 0; i < f->scripts; ++i) if (f->script[i].us >= 2000) {
+            char name[64], of[64] = "";
+            object_name(name, f->script[i].function);
+            if (OWNER(f->script[i].function)) object_name(of, OWNER(f->script[i].function));
+            host_log("  s script %s.%s %u us, %u calls\n", of, name, (unsigned)f->script[i].us, (unsigned)f->script[i].calls);
+        }
+    }
+}
+static void clear(void) { memset(slowest, 0, sizeof slowest); memset(spread, 0, sizeof spread); frame_began = 0; resolved = resolved_slowly = 0; memset(steps, 0, sizeof steps); memset(scripts, 0, sizeof scripts); memset(parts, 0, sizeof parts); frames = 0; since = host_ticks_us(); }
+
+/* vita_main.c: the text of go.txt, from the thread that watches. */
+void phases_place(const char *text)
+{
+    if (place_waits) return;
+    snprintf(place, sizeof place, "%s", text);
+    place_waits = 1;
+}
+
+static void report(void)
+{
+    const uint32_t n = frames, all = (uint32_t)((host_ticks_us() - since) / n);
+    host_log("PHASES %u us a frame%s; itself, whole, calls:\n", (unsigned)all, on ? "" : ", not timed");
+    uint32_t calls = 0;
+    for (int r = 0; on && r < ROOTS; ++r)
+        for (int i = 0; i < PARTS; ++i) {
+            if (!parts[r][i].calls) continue;
+            calls += parts[r][i].calls;
+            const unsigned itself = (unsigned)((parts[r][i].whole - parts[r][i].inner) / n), whole = (unsigned)(parts[r][i].whole / n);
+            if (whole >= 100) host_log("  %-7s %-26s %7u %7u %7.1f\n", root_names[r], names[i], itself, whole, (double)parts[r][i].calls / n);
+        }
+    host_log("  call targets looked up: %u, slowly %u\n", (unsigned)(resolved / n), (unsigned)(resolved_slowly / n));
+    for (int i = 0; on && i < STEPS; ++i) if (steps[i] / n >= 100) host_log("  scene after clock %d: %u us\n", i, (unsigned)(steps[i] / n));
+ {
+        /* how long a lookup takes when all is in the cache of the processor: the least */
+        uint32_t a[64];
+        for (int i = 0; i < 64; ++i) { a[i] = recomp_dispatch_table[i * 97].address; (void)void_resolve(a[i]); }
+        const uint64_t t = host_ticks_us();
+        for (int i = 0; i < 64000; ++i) (void)void_resolve(a[i & 63]);
+        host_log("  one lookup at best %u ns\n", (unsigned)((host_ticks_us() - t) / 64));
+    }
+    if (on) script_report(n);
+    frame_report();
+    if (on) host_log("  timed calls a frame: %u\n", (unsigned)(calls / n));
+}
+
+void calls_memory(int on);                  /* cpu.c */
+static void trial_frame(void)
+{
+    enum { MOST = 3, TURN = 8, TURNS = 10 };
+    static uint64_t before, us[MOST];
+    static uint32_t number, counted[MOST];
+    static int going;
+    const int ways = going == 1 ? 3 : 2;
+    const uint64_t now = host_ticks_us();
+    const int way = (int)(number / TURN % ways);
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (!going) return;
+    if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
+    before = now;
+    ++number;
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else drawn_objects_original = next; }
+    if (number < (uint32_t)(ways * TURN * TURNS)) return;
+    if (going >= 2) host_log("TRIAL new %u us, as in the original %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
+    else host_log("TRIAL new %u us, own strip %u, no memory at calls %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]),
+             (unsigned)(us[2] / counted[2]), (unsigned)counted[0]);
+    number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted);
+}
+
+/* Between two frames: called at the start of drawing. */
+static void new_frame(void)
+{
+    if (!since) clear();
+    trial_frame();
+    frame_done();
+    phases_fight();
+    if (place_waits) {
+        const uint32_t a = g_eax, c = g_ecx, d = g_edx;     /* the drawing about to begin has its object in ECX */
+        const int gives = !strncmp(place, "give ", 5), commands = !strncmp(place, "do ", 3), timed = gives || commands ? on_next : phases_go(place);
+        if (gives) phases_give(place + 5);
+        if (commands) phases_command(place + 3);
+        if (gives || commands) host_log("GO %s\n", place);
+        g_eax = a; g_ecx = c; g_edx = d;
+        if (timed >= 0) on_next = timed;
+        place_waits = 0;
+        on = on_next;
+        clear();
+        return;
+    }
+    if (++frames < 150) return;
+    report();
+    clear();
+}
+
+static void step(int next, uint64_t now)
+{
+    const int d = depth - 1;
+    if (stack[d].step < STEPS) steps[stack[d].step] += now - stack[d].step_began - (stack[d].inner - stack[d].step_inner);
+    stack[d].step = next; stack[d].step_began = now; stack[d].step_inner = stack[d].inner;
+}
+/* Stands for RDTSC in the scene's function: in the copy that vita_build.py makes. */
+uint64_t phase_step(int next);
+uint64_t phase_step(int next)
+{
+    const uint64_t now = host_ticks_us();
+    if (on && depth && stack[depth - 1].part == PART_sub_984774B0) step(next, now);
+    return now * 1000u;
+}
+
+/* A part inside itself counts as one: only the outermost call is timed. */
+static void run(int part, recomp_func_t original)
+{
+    if (!ON_MAIN_PROCESSOR) { original(); return; }
+    if (part == PART_sub_983E3DE0 && !depth) new_frame();
+    if (!on || (on < 2 && often[part]) || open[part] || depth == 64) { original(); return; }
+    const int before = root;
+    const int nearby = part == PART_sub_983A7C60;
+    const uint32_t asked = current_function;
+    const float radius = nearby ? MEMF(g_esp + 20) : 0;
+    const uint32_t function = part == PART_sub_98056D80 ? ARG(0) : 0;
+    if (part == PART_sub_983E3DE0) root = DRAWING;
+    else if (part == PART_sub_9840BF70) root = UPDATE;
+    open[part] = 1;
+    stack[depth].part = part;
+    stack[depth].inner = stack[depth].step_inner = 0;
+    stack[depth].step = 0;
+    stack[depth].step_began = stack[depth].began = host_ticks_us();
+    ++depth;
+    if (function) current_function = function;
+    original();
+    if (function) current_function = 0;
+    const uint64_t now = host_ticks_us();
+    if (part == PART_sub_984774B0) step(0, now);
+    const uint64_t took = now - stack[--depth].began;
+    if (nearby) near_took(asked, radius, g_eax, (uint32_t)took);
+    open[part] = 0;
+    if (function) { script_took(function, took); frame_script(function, took); }
+    this_frame.itself[root][part] += (uint32_t)(took - stack[depth].inner); ++this_frame.calls[root][part];
+    parts[root][part].whole += took;
+    parts[root][part].inner += stack[depth].inner;
+    ++parts[root][part].calls;
+    if (depth) stack[depth - 1].inner += took;
+    root = before;
+}
+
+#define DEFINE_ONE(fn, name) void __real_##fn(void); void __wrap_##fn(void); void __wrap_##fn(void) { run(PART_##fn, __real_##fn); }
+LIST(DEFINE_ONE)
+#define DEFINE_OWN(fn, name) void own_##fn(void); void __wrap_##fn(void); void __wrap_##fn(void) { run(PART_##fn, own_##fn); }
+OWN(DEFINE_OWN)
+
+void phases_install(void)
+{
+    for (int i = 0; i < PARTS; ++i) often[i] = !strncmp(names[i], "own:", 4) || !strncmp(names[i], "scene: ", 7);
+    often[PART_scene_objects] = 0;
+}
+#endif

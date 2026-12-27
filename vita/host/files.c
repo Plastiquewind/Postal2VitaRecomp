@@ -1,0 +1,655 @@
+/* Windows files over two folders: the player's copy of the game, which is only read, and a data folder that gets
+ * every change and hides the game's file of the same name. The game sees one drive, C:\Postal2. Names keep their case:
+ * the file systems this runs on (the Vita's, and Windows drives under WSL) ignore it. */
+#include "shim.h"
+#include "blocks.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define ROOT "C:\\Postal2\\"
+static char game_root[256], data_root[256];
+char guest_directory[260] = ROOT "System\\";
+
+void files_init(const char *game, const char *data)
+{
+    snprintf(game_root, sizeof game_root, "%s", game);
+    snprintf(data_root, sizeof data_root, "%s", data);
+    mkdir(data_root, 0777);
+    char list[300];
+    snprintf(list, sizeof list, "%s/start.list", data_root);
+    blocks_start(game_root, list);
+}
+
+/* ---------------------------------------------------------------- folders */
+/* The engine looks for each file in all of its folders, and asking the card takes about 2 ms. So folders are listed
+ * once. Nothing but this program changes the data folder, and then its lists are made again. */
+typedef struct { char *name; uint32_t size; int is_folder; } entry;
+typedef struct folder { struct folder *next; char *path; int in_data, count; entry *entries; } folder;
+static folder *folders;
+
+static int by_entry(const void *a, const void *b) { return strcasecmp(((const entry *)a)->name, ((const entry *)b)->name); }
+static const folder *folder_of(const char *path)
+{
+    for (folder *f = folders; f; f = f->next) if (!strcasecmp(f->path, path)) return f;
+    folder *f = calloc(1, sizeof *f);
+    DIR *d = opendir(path);
+    size_t n = strlen(data_root);
+    int room = 0;
+    f->path = strdup(path);
+    f->in_data = !strncasecmp(path, data_root, n) && (!path[n] || path[n] == '/');
+    f->next = folders;
+    folders = f;
+    if (!d) return f;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (f->count == room) f->entries = realloc(f->entries, (size_t)(room = room ? 2 * room : 32) * sizeof *f->entries);
+        entry *one = &f->entries[f->count];
+#ifdef __vita__
+        one->is_folder = SCE_S_ISDIR(e->d_stat.st_mode);
+        one->size = (uint32_t)e->d_stat.st_size;
+#else
+        char whole[900];
+        struct stat s;
+        snprintf(whole, sizeof whole, "%s/%s", path, e->d_name);
+        if (stat(whole, &s)) continue;
+        one->is_folder = S_ISDIR(s.st_mode);
+        one->size = (uint32_t)s.st_size;
+#endif
+        one->name = strdup(e->d_name);
+        ++f->count;
+    }
+    closedir(d);
+    if (f->count) qsort(f->entries, (size_t)f->count, sizeof *f->entries, by_entry);
+    return f;
+}
+static void forget_data_folders(void)
+{
+    for (folder **at = &folders; *at;) {
+        folder *f = *at;
+        if (!f->in_data) { at = &f->next; continue; }
+        *at = f->next;
+        for (int i = 0; i < f->count; ++i) free(f->entries[i].name);
+        free(f->entries);
+        free(f->path);
+        free(f);
+    }
+}
+/* What is at this path of ours; NULL when nothing is. */
+static const entry *entry_at(const char *path)
+{
+    static const entry itself = {(char *)"", 0, 1};
+    char parent[900];
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash - path >= (int)sizeof parent) return NULL;
+    if (!slash[1]) return &itself;
+    snprintf(parent, sizeof parent, "%.*s", (int)(slash - path), path);
+    const folder *f = folder_of(parent);
+    const entry key = {(char *)(uintptr_t)(slash + 1), 0, 0};
+    return f->count ? bsearch(&key, f->entries, (size_t)f->count, sizeof key, by_entry) : NULL;
+}
+
+/* The full Windows path: from the current directory, without "." and "..". */
+static void full_path(char *out, size_t size, const char *path)
+{
+    char joined[900];
+    if (path[0] && path[1] == ':') snprintf(joined, sizeof joined, "%s", path);
+    else if (path[0] == '\\' || path[0] == '/') snprintf(joined, sizeof joined, "C:%s", path);
+    else snprintf(joined, sizeof joined, "%s%s", guest_directory, path);
+    size_t n = 0;
+    for (char *part = joined; *part;) {
+        size_t length = strcspn(part, "\\/");
+        if (length == 2 && part[0] == '.' && part[1] == '.') {
+            if (n > 3) { --n; while (n > 0 && out[n - 1] != '\\') --n; }
+        } else if (length && !(length == 1 && part[0] == '.') && n + length + 2 < size) {
+            memcpy(out + n, part, length);
+            n += length;
+            if (part[length]) out[n++] = '\\';
+        }
+        part += length;
+        if (*part) ++part;
+    }
+    out[n] = 0;
+}
+
+/* The part below the game's folder with '/' between names, or NULL for a path outside it. */
+static char *relative(char *full, size_t size, const char *path)
+{
+    size_t n = strlen(ROOT);
+    char *part;
+    full_path(full, size, path);
+    if (!strncasecmp(full, ROOT, n)) part = full + n;
+    else if (!strncasecmp(full, ROOT, n - 1) && !full[n - 1]) part = full + n - 1;
+    else return NULL;
+    for (char *p = part; *p; ++p) if (*p == '\\') *p = '/';
+    size_t length = strlen(part);
+    if (length && part[length - 1] == '/') part[length - 1] = 0;
+    return part;
+}
+
+static void make_folders(char *path)
+{
+    for (char *p = path + strlen(data_root) + 1; (p = strchr(p, '/')); ++p) { *p = 0; mkdir(path, 0777); *p = '/'; }
+}
+
+static int copy_file(const char *from, const char *to)
+{
+    static char buffer[0x10000];
+    int in = open(from, O_RDONLY), out = in < 0 ? -1 : open(to, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    ssize_t n = -1;
+    if (out >= 0)
+        while ((n = read(in, buffer, sizeof buffer)) > 0)
+            if (write(out, buffer, (size_t)n) != n) { n = -1; break; }
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    return n == 0 ? 0 : -1;
+}
+
+static int find_path(char *out, size_t size, const char *windows_path, int writing, int keep)
+{
+    char full[520], original[900];
+    const char *name = relative(full, sizeof full, windows_path);
+    if (!name) { host_log("path outside the game's folder: %s\n", windows_path); return 0; }
+    snprintf(out, size, "%s/%s", data_root, name);
+    int changed = entry_at(out) != NULL;
+    if (writing) {
+        make_folders(out);
+        snprintf(original, sizeof original, "%s/%s", game_root, name);
+        const entry *e = keep && !changed ? entry_at(original) : NULL;
+        if (e && !e->is_folder) copy_file(original, out);
+        forget_data_folders();              /* the caller makes the file */
+        return 1;
+    }
+    if (changed) return 1;
+    snprintf(out, size, "%s/%s", game_root, name);
+    return entry_at(out) != NULL;
+}
+
+static uint32_t looks;
+static uint64_t look_us;
+int file_path(char *out, size_t size, const char *windows_path, int writing, int keep)
+{
+    uint64_t began = host_ticks_us();
+    int found = find_path(out, size, windows_path, writing, keep);
+    look_us += host_ticks_us() - began;
+    ++looks;
+    return found;
+}
+
+static int in_data(const char *path) { size_t n = strlen(data_root); return !strncmp(path, data_root, n) && path[n] == '/' && path[n + 1]; }
+
+/* ------------------------------------------------------------------ handles */
+enum { UNUSED, A_FILE, A_SEARCH, OTHER };
+typedef struct { char name[256]; uint32_t size, attributes; uint64_t time; } found_file;
+typedef struct {
+    int kind, fd, next, count;
+    found_file *found;
+    int64_t at;             /* a file's position */
+    uint32_t cached;        /* names the file in the cache; 0 when it can change */
+    char *path;             /* for those in the cache, which may be closed (fd -1) in between */
+    uint32_t used;
+    int64_t size;
+} handle;
+#define HANDLES 256
+static handle handles[HANDLES];
+#define NO_HANDLE 0xFFFFFFFFu
+
+static handle *new_handle(int kind, uint32_t *value)
+{
+    for (uint32_t i = 0; i < HANDLES; ++i)
+        if (handles[i].kind == UNUSED) {
+            memset(&handles[i], 0, sizeof handles[i]);
+            handles[i].kind = kind;
+            *value = 0x100u + 4u * i;
+            return &handles[i];
+        }
+    void_lift_trap(0, "too many open handles");
+}
+
+static handle *get_handle(uint32_t value, int kind)
+{
+    uint32_t i = (value - 0x100u) / 4u;
+    if (value >= 0x100u && value % 4 == 0 && i < HANDLES && handles[i].kind == kind) return &handles[i];
+    guest_last_error = 6;
+    return NULL;
+}
+
+/* The Vita lets an app have about 64 files open, and the engine keeps each of its packages open. So only a few of the
+ * game's own files really are; the others open again when they are read. */
+#define OPEN_FILES 16
+/* What the card had to do since the start, for the log. */
+static struct { uint32_t opens, blocks, large, bytes_kb, writes; uint64_t open_us, read_us; } work;
+uint32_t files_progress(void) { return looks + work.opens + work.blocks + work.large + work.writes + blocks_progress(); }
+void files_line(const char *when)
+{
+    host_log("%s: %u s; %u looks for files %u ms, %u opened %u ms, %u blocks and %u large pieces, %u KB, read %u ms\n", when, (unsigned)(host_ticks_us() / 1000000u),
+             (unsigned)looks, (unsigned)(look_us / 1000), (unsigned)work.opens, (unsigned)(work.open_us / 1000), (unsigned)work.blocks,
+             (unsigned)work.large, (unsigned)work.bytes_kb, (unsigned)(work.read_us / 1000));
+    blocks_line();
+}
+static ssize_t timed_read(int fd, void *to, uint32_t size, int64_t at)
+{
+    uint64_t began = host_ticks_us();
+    ssize_t n = pread(fd, to, size, (off_t)at);
+    work.read_us += host_ticks_us() - began;
+    if (n > 0) work.bytes_kb += (uint32_t)n >> 10;
+    return n;
+}
+static uint32_t error_of(int e)
+{
+    return e == ENOENT ? 2 : e == ENOTDIR ? 3 : e == EACCES || e == EROFS ? 5 : e == EEXIST ? 80 : e == ENOSPC ? 112 : 31;
+}
+
+static int file_of(handle *h)
+{
+    static uint32_t clock;
+    handle *oldest = NULL;
+    int count = 0;
+    h->used = ++clock;
+    if (h->fd >= 0) return h->fd;
+    for (int i = 0; i < HANDLES; ++i) {
+        if (handles[i].kind != A_FILE || !handles[i].cached || handles[i].fd < 0) continue;
+        ++count;
+        if (!oldest || handles[i].used < oldest->used) oldest = &handles[i];
+    }
+    if (count >= OPEN_FILES) { close(oldest->fd); oldest->fd = -1; }
+    uint64_t began = host_ticks_us();
+    h->fd = open(h->path, O_RDONLY);
+    work.open_us += host_ticks_us() - began;
+    ++work.opens;
+    if (h->fd < 0) host_log("cannot open %s again: error %d\n", h->path, errno);
+    return h->fd;
+}
+/* A saved game has some 16 MB, which the engine writes 4 KB at a time. Each of those writes took the card about 12 ms, so
+ * they are put together first. What waits here is written before anything reads, or asks for a size, and when the file closes. */
+#define GATHER 0x40000
+static struct { handle *h; int64_t at; uint32_t size; } gathered;
+static char gathered_data[GATHER];
+static int write_all(handle *h, const char *from, uint32_t size, int64_t at)
+{
+    ++work.writes;
+    while (size) {
+        const ssize_t n = pwrite(h->fd, from, size, (off_t)at);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { guest_last_error = n < 0 ? error_of(errno) : 112; return 0; }       /* 112: the disk is full */
+        from += n; size -= (uint32_t)n; at += n;
+    }
+    return 1;
+}
+static int write_gathered(void)             /* 0: failed, and what waited is lost */
+{
+    handle *h = gathered.h;
+    gathered.h = NULL;
+    return !h || write_all(h, gathered_data, gathered.size, gathered.at);
+}
+static int write_through(handle *h, const char *from, uint32_t size)
+{
+    if (size >= GATHER) return write_gathered() && write_all(h, from, size, h->at);
+    if (gathered.h != h || h->at < gathered.at || h->at > gathered.at + gathered.size || h->at + size > gathered.at + GATHER) {
+        if (!write_gathered()) return 0;
+        gathered.h = h;
+        gathered.at = h->at;
+        gathered.size = 0;
+    }
+    const uint32_t inside = (uint32_t)(h->at - gathered.at);
+    memcpy(gathered_data + inside, from, size);
+    if (inside + size > gathered.size) gathered.size = inside + size;
+    return 1;
+}
+static void forget_pieces(const handle *h);
+static int close_file(handle *h)
+{
+    const int whole = gathered.h != h || write_gathered();
+    forget_pieces(h);
+    if (h->fd >= 0) close(h->fd);
+    free(h->path);
+    h->path = NULL;
+    return whole;
+}
+void files_finish(void) { for (int i = 0; i < HANDLES; ++i) if (handles[i].kind == A_FILE) { close_file(&handles[i]); handles[i].kind = UNUSED; } }
+
+uint32_t host_other_handle(void) { uint32_t value; new_handle(OTHER, &value); return value; }
+
+enum { CREATE_NEW = 1, CREATE_ALWAYS, OPEN_EXISTING, OPEN_ALWAYS, TRUNCATE_EXISTING };
+
+static uint32_t open_handle(const char *name, uint32_t access, uint32_t how)
+{
+    char path[900];
+    int writing = (access & 0x50000000u) != 0, exists = file_path(path, sizeof path, name, 0, 0);
+    const entry *there = exists ? entry_at(path) : NULL;
+    uint32_t length = there ? there->size : 0;
+    if (there && there->is_folder) { guest_last_error = 5; return NO_HANDLE; }
+    if (how == CREATE_NEW && exists) { guest_last_error = 80; return NO_HANDLE; }
+    if ((how == OPEN_EXISTING || how == TRUNCATE_EXISTING) && !exists) { guest_last_error = 2; return NO_HANDLE; }
+    int truncate = how == CREATE_ALWAYS || how == TRUNCATE_EXISTING;
+    if (!exists || truncate) writing = 1;
+    if (writing && !file_path(path, sizeof path, name, 1, !truncate)) { guest_last_error = 3; return NO_HANDLE; }
+    uint32_t value;
+    handle *h = new_handle(A_FILE, &value);
+    if (in_data(path)) h->fd = open(path, (writing ? O_RDWR | O_CREAT : O_RDONLY) | (truncate ? O_TRUNC : 0), 0666);
+    else {
+        h->fd = -1;
+        h->cached = blocks_file(path);
+        h->path = strdup(path);
+        h->size = length;                   /* it opens when it is read */
+    }
+    if (h->fd < 0 && !h->cached) {
+        guest_last_error = error_of(errno);
+        host_log("cannot open %s: error %d\n", path, errno);
+        close_file(h);
+        h->kind = UNUSED;
+        return NO_HANDLE;
+    }
+    guest_last_error = exists && (how == CREATE_ALWAYS || how == OPEN_ALWAYS) ? 183 : 0;
+    return value;
+}
+WINAPI_(CreateFileA, 7) { return open_handle(ARGP(char, 0), ARG(1), ARG(4)); }
+WINAPI_(CreateFileW, 7) { NARROW(name, 0); return open_handle(name, ARG(1), ARG(4)); }
+
+WINAPI_(CloseHandle, 1)
+{
+    uint32_t i = (ARG(0) - 0x100u) / 4u;
+    if (ARG(0) < 0x100u || i >= HANDLES || handles[i].kind == UNUSED) { guest_last_error = 6; return 0; }
+    const int whole = handles[i].kind != A_FILE || close_file(&handles[i]);
+    handles[i].kind = UNUSED;
+    return (uint32_t)whole;
+}
+
+/* The game reads its packages in very small pieces, jumping about: reading goes through blocks (blocks.c). Only files in
+ * the game's folder: nothing changes those. */
+static int32_t fill_block(void *who, char *to, uint32_t at)
+{
+    ++work.blocks;
+    return (int32_t)timed_read(file_of(who), to, BLOCK, (int64_t)at * BLOCK);
+}
+static ssize_t read_block(handle *h, char *to, uint32_t size)
+{
+    uint32_t inside = (uint32_t)(h->at % BLOCK);
+    int32_t there;
+    const char *from = blocks_get(h->cached, (uint32_t)(h->at / BLOCK), &there, fill_block, h);
+    if (there < 0) return -1;
+    if (inside >= (uint32_t)there) return 0;
+    if (size > (uint32_t)there - inside) size = (uint32_t)there - inside;
+    memcpy(to, from + inside, size);
+    return (ssize_t)size;
+}
+
+/* A saved game is not in blocks (blocks.c), since it changes. It is read in tens of thousands of small pieces, jumping
+ * between a few places, so a few buffers hold the pieces of it used last. Writing to any file empties them all, since
+ * another handle may read the same file; closing a file empties its own. */
+#define PIECE 0x4000
+#define PIECES 16
+static struct { const handle *h; int64_t at; int32_t size; uint32_t used; } piece[PIECES];
+static char piece_data[PIECES][PIECE];
+static void forget_pieces(const handle *h)
+{
+    for (int i = 0; i < PIECES; ++i) if (!h || piece[i].h == h) piece[i].h = NULL;
+}
+static ssize_t read_piece(handle *h, char *to, uint32_t size)
+{
+    static uint32_t clock;
+    const int64_t at = h->at - h->at % PIECE;
+    int found = -1, oldest = 0;
+    for (int i = 0; i < PIECES && found < 0; ++i) {
+        if (piece[i].h == h && piece[i].at == at) found = i;
+        else if (!piece[i].h) { piece[i].used = 0; oldest = i; }
+        else if (piece[i].used < piece[oldest].used) oldest = i;
+    }
+    if (found < 0) {
+        found = oldest;
+        piece[found].h = NULL;
+        ++work.large;
+        const ssize_t n = timed_read(file_of(h), piece_data[found], PIECE, at);
+        if (n < 0) return n;
+        piece[found].h = h;
+        piece[found].at = at;
+        piece[found].size = (int32_t)n;
+    }
+    piece[found].used = ++clock;
+    const int32_t inside = (int32_t)(h->at - at), there = piece[found].size - inside;
+    if (there <= 0) return 0;
+    if (size > (uint32_t)there) size = (uint32_t)there;
+    memcpy(to, piece_data[found] + inside, size);
+    return (ssize_t)size;
+}
+WINAPI_(ReadFile, 5)
+{
+    handle *h = get_handle(ARG(0), A_FILE);
+    uint32_t done = 0;
+    if (h && !h->cached) write_gathered();
+    while (h && done < ARG(2)) {
+        char *to = ARGP(char, 1) + done;
+        uint32_t size = ARG(2) - done;
+        ssize_t n = h->cached && size < 4 * BLOCK ? read_block(h, to, size) : !h->cached && size < PIECE ? read_piece(h, to, size) : (++work.large, timed_read(file_of(h), to, size, h->at));
+        if (n < 0) { guest_last_error = error_of(errno); h = NULL; }
+        if (n <= 0) break;
+        done += (uint32_t)n;
+        h->at += n;
+    }
+    if (ARG(3)) MEM32(ARG(3)) = done;
+    return h != NULL;
+}
+
+WINAPI_(WriteFile, 5)
+{
+    handle *h = get_handle(ARG(0), A_FILE);
+    forget_pieces(NULL);
+    const int fine = h && write_through(h, ARGP(char, 1), ARG(2));
+    if (fine) h->at += ARG(2);
+    if (ARG(3)) MEM32(ARG(3)) = fine ? ARG(2) : 0;
+    return (uint32_t)fine;
+}
+
+static int64_t size_of(const handle *h)
+{
+    struct stat s;
+    if (gathered.h == h) write_gathered();
+    return h->cached ? h->size : fstat(h->fd, &s) ? -1 : (int64_t)s.st_size;
+}
+
+WINAPI_(SetFilePointer, 4)
+{
+    handle *h = get_handle(ARG(0), A_FILE);
+    if (!h) return NO_HANDLE;
+    int64_t at = (int32_t)ARG(1);
+    if (ARG(3) == 1) at += h->at;
+    else if (ARG(3) == 2) at += size_of(h) < 0 ? 0 : size_of(h);
+    if (at < 0) { guest_last_error = 131; return NO_HANDLE; }
+    h->at = at;
+    if (ARG(2)) MEM32(ARG(2)) = 0;
+    guest_last_error = 0;
+    return (uint32_t)at;
+}
+
+WINAPI_(GetFileSize, 2)
+{
+    handle *h = get_handle(ARG(0), A_FILE);
+    if (ARG(1)) MEM32(ARG(1)) = 0;
+    return h ? (uint32_t)size_of(h) : NO_HANDLE;
+}
+
+static uint64_t filetime_of(time_t t) { return ((uint64_t)t + 11644473600ull) * 10000000ull; }
+
+WINAPI_(GetFileTime, 4)
+{
+    handle *h = get_handle(ARG(0), A_FILE);
+    struct stat s;
+    if (!h || (h->cached ? stat(h->path, &s) : fstat(h->fd, &s))) return 0;
+    for (int i = 1; i < 4; ++i) if (ARG(i)) MEM64(ARG(i)) = filetime_of(s.st_mtime);
+    return 1;
+}
+WINAPI_(FlushFileBuffers, 1) { return get_handle(ARG(0), A_FILE) != NULL && write_gathered(); }
+
+/* ------------------------------------------------------------------ search */
+static int fold(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+static int matches(const char *pattern, const char *name)
+{
+    if (!strcmp(pattern, "*.*")) return 1;                   /* files without an extension too */
+    for (; *pattern; ++pattern, ++name) {
+        if (*pattern == '*') {
+            while (*pattern == '*') ++pattern;
+            for (;; ++name) { if (matches(pattern, name)) return 1; if (!*name) return 0; }
+        }
+        if (!*name || (*pattern != '?' && fold(*pattern) != fold(*name))) return 0;
+    }
+    return !*name;
+}
+
+static void list(handle *h, const char *folder_path, const char *pattern)
+{
+    const folder *in = folder_of(folder_path);
+    int before = h->count;
+    for (int j = 0; j < in->count; ++j) {
+        const entry *e = &in->entries[j];
+        char path[900];
+        struct stat s;
+        int known = 0;
+        if (!matches(pattern, e->name)) continue;
+        for (int i = 0; i < before && !known; ++i) known = !strcasecmp(h->found[i].name, e->name);
+        snprintf(path, sizeof path, "%s/%s", folder_path, e->name);
+        if (known || stat(path, &s)) continue;
+        h->found = realloc(h->found, (size_t)(h->count + 1) * sizeof *h->found);
+        found_file *f = &h->found[h->count++];
+        snprintf(f->name, sizeof f->name, "%s", e->name);
+        f->attributes = S_ISDIR(s.st_mode) ? 0x10 : 0x20;
+        f->size = S_ISDIR(s.st_mode) ? 0 : (uint32_t)s.st_size;
+        f->time = filetime_of(s.st_mtime);
+    }
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcasecmp(((const found_file *)a)->name, ((const found_file *)b)->name);
+}
+
+static int next_file(handle *h, uint32_t out, int wide)
+{
+    if (h->next >= h->count) { guest_last_error = 18; return 0; }
+    const found_file *f = &h->found[h->next++];
+    memset(GPTR(out), 0, wide ? 592 : 320);
+    MEM32(out) = f->attributes;
+    MEM64(out + 4) = MEM64(out + 12) = MEM64(out + 20) = f->time;
+    MEM32(out + 32) = f->size;
+    if (wide) w_widen((wchar16 *)GPTR(out + 44), f->name, 260);
+    else memcpy(GPTR(out + 44), f->name, sizeof f->name);
+    return 1;
+}
+
+static uint32_t find_first(const char *what, uint32_t out, int wide)
+{
+    write_gathered();
+    char full[520], path[900];
+    const char *name = relative(full, sizeof full, what);
+    if (!name) { guest_last_error = 3; return NO_HANDLE; }
+    const char *slash = strrchr(name, '/'), *pattern = slash ? slash + 1 : name;
+    int length = slash ? (int)(slash - name) : 0;
+    uint32_t value;
+    handle *h = new_handle(A_SEARCH, &value);
+    snprintf(path, sizeof path, "%s%s%.*s", data_root, length ? "/" : "", length, name);
+    list(h, path, pattern);
+    snprintf(path, sizeof path, "%s%s%.*s", game_root, length ? "/" : "", length, name);
+    list(h, path, pattern);
+    if (h->count) qsort(h->found, (size_t)h->count, sizeof *h->found, by_name);     /* NTFS lists by name */
+    if (next_file(h, out, wide)) return value;
+    h->kind = UNUSED;
+    guest_last_error = 2;
+    return NO_HANDLE;
+}
+WINAPI_(FindFirstFileA, 2) { return find_first(ARGP(char, 0), ARG(1), 0); }
+WINAPI_(FindFirstFileW, 2) { NARROW(name, 0); return find_first(name, ARG(1), 1); }
+WINAPI_(FindNextFileA, 2) { handle *h = get_handle(ARG(0), A_SEARCH); return h && next_file(h, ARG(1), 0); }
+WINAPI_(FindNextFileW, 2) { handle *h = get_handle(ARG(0), A_SEARCH); return h && next_file(h, ARG(1), 1); }
+WINAPI_(FindClose, 1)
+{
+    handle *h = get_handle(ARG(0), A_SEARCH);
+    if (!h) return 0;
+    free(h->found);
+    h->kind = UNUSED;
+    return 1;
+}
+
+/* ----------------------------------------------------------------- changes */
+/* A file that only the game's folder has cannot be deleted; say so as Windows does for a protected one. */
+static uint32_t delete_file(const char *name)
+{
+    char path[900];
+    if (!file_path(path, sizeof path, name, 0, 0)) { guest_last_error = 2; return 0; }
+    if (!in_data(path) || unlink(path)) { guest_last_error = 5; return 0; }
+    forget_data_folders();
+    return 1;
+}
+static uint32_t move_file(const char *from, const char *to, int keep)
+{
+    char source[900], target[900];
+    write_gathered();
+    if (!file_path(source, sizeof source, from, 0, 0)) { guest_last_error = 2; return 0; }
+    if (!file_path(target, sizeof target, to, 1, 0)) { guest_last_error = 3; return 0; }
+    int moved = !keep && in_data(source) && !rename(source, target);
+    forget_data_folders();
+    if (moved) return 1;
+    if (copy_file(source, target)) { guest_last_error = 5; return 0; }
+    forget_data_folders();
+    return keep || delete_file(from);
+}
+static uint32_t make_folder(const char *name)
+{
+    char path[900];
+    if (file_path(path, sizeof path, name, 0, 0)) { guest_last_error = 183; return 0; }
+    if (!file_path(path, sizeof path, name, 1, 0)) { guest_last_error = 3; return 0; }
+    int made = !mkdir(path, 0777);
+    forget_data_folders();
+    return (uint32_t)made;
+}
+static uint32_t remove_folder(const char *name)
+{
+    char path[900];
+    if (!file_path(path, sizeof path, name, 0, 0)) { guest_last_error = 3; return 0; }
+    int removed = in_data(path) && !rmdir(path);
+    forget_data_folders();
+    return (uint32_t)removed;
+}
+static uint32_t file_exists(const char *name) { char path[900]; return (uint32_t)file_path(path, sizeof path, name, 0, 0); }
+static uint32_t copy_unless(const char *from, const char *to, int fail_if_there)
+{
+    if (fail_if_there && file_exists(to)) { guest_last_error = 80; return 0; }
+    return move_file(from, to, 1);
+}
+WINAPI_(DeleteFileA, 1) { return delete_file(ARGP(char, 0)); }
+WINAPI_(DeleteFileW, 1) { NARROW(name, 0); return delete_file(name); }
+WINAPI_(MoveFileA, 2) { return move_file(ARGP(char, 0), ARGP(char, 1), 0); }
+WINAPI_(MoveFileW, 2) { NARROW(from, 0); NARROW(to, 1); return move_file(from, to, 0); }
+WINAPI_(CopyFileA, 3) { return copy_unless(ARGP(char, 0), ARGP(char, 1), ARG(2) != 0); }
+WINAPI_(CopyFileW, 3) { NARROW(from, 0); NARROW(to, 1); return copy_unless(from, to, ARG(2) != 0); }
+WINAPI_(CreateDirectoryA, 2) { return make_folder(ARGP(char, 0)); }
+WINAPI_(CreateDirectoryW, 2) { NARROW(name, 0); return make_folder(name); }
+WINAPI_(RemoveDirectoryA, 1) { return remove_folder(ARGP(char, 0)); }
+WINAPI_(RemoveDirectoryW, 1) { NARROW(name, 0); return remove_folder(name); }
+WINAPI_(SetFileAttributesA, 2) { return file_exists(ARGP(char, 0)); }
+WINAPI_(SetFileAttributesW, 2) { NARROW(name, 0); return file_exists(name); }
+
+static uint32_t change_directory(const char *name)
+{
+    char full[520];
+    full_path(full, sizeof full, name);
+    size_t n = strlen(full);
+    if (!n || n + 2 > sizeof guest_directory || !file_exists(name)) { guest_last_error = 3; return 0; }
+    memcpy(guest_directory, full, n + 1);
+    if (full[n - 1] != '\\') memcpy(guest_directory + n, "\\", 2);
+    return 1;
+}
+WINAPI_(SetCurrentDirectoryA, 1) { return change_directory(ARGP(char, 0)); }
+WINAPI_(SetCurrentDirectoryW, 1) { NARROW(name, 0); return change_directory(name); }
+/* Without the final backslash, as Windows gives it below the root of a drive. */
+static const char *directory_text(void)
+{
+    static char text[260];
+    snprintf(text, sizeof text, "%.*s", (int)strlen(guest_directory) - 1, guest_directory);
+    return text;
+}
+WINAPI_(GetCurrentDirectoryA, 2) { return (uint32_t)snprintf(ARGP(char, 1), ARG(0), "%s", directory_text()); }
+WINAPI_(GetCurrentDirectoryW, 2) { return (uint32_t)w_widen(ARGP(wchar16, 1), directory_text(), ARG(0)); }

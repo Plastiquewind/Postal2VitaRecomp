@@ -1,0 +1,17 @@
+# Built and derived from the player's own game: never published.
+build/
+generated/
+analysis/
+game_pc/
+research/
+# This machine.
+local.json
+# Tool caches and what is built.
+__pycache__/
+*.py[cod]
+*.vpk
+*.elf
+*.self
+*.o
+*.bin
+*.log

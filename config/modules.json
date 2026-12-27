@@ -1,0 +1,108 @@
+{
+ "modules": [
+  {
+   "name": "core",
+   "file": "Core.dll",
+   "sha256": "539353a7cf5e444a8566a1628bdaa6bd53ddfa008d3ff55dd585a2a2f45f5829",
+   "base": "0x98000000",
+   "exe": false,
+   "path": "System/Core.dll"
+  },
+  {
+   "name": "engine",
+   "file": "Engine.dll",
+   "sha256": "e15b5856cc25a91331edc2c864aafcd09de52641d1aeba7f6a2a37db64a7a9b5",
+   "base": "0x98220000",
+   "exe": false,
+   "path": "System/Engine.dll"
+  },
+  {
+   "name": "fire",
+   "file": "Fire.dll",
+   "sha256": "48ef4a790af6baa6627c06f438a42a705aff0291dfa58b31e461799065604557",
+   "base": "0x988d0000",
+   "exe": false,
+   "path": "System/Fire.dll"
+  },
+  {
+   "name": "ipdrv",
+   "file": "IpDrv.dll",
+   "sha256": "d0b839bccb8e3ecf8d879fc2c5cf0620b8061ee2186b4a08cfdb1c0e7d2ec9ae",
+   "base": "0x98900000",
+   "exe": false,
+   "path": "System/IpDrv.dll"
+  },
+  {
+   "name": "postal2",
+   "file": "Postal2.exe",
+   "sha256": "6073b979fffedc9904843e8e2215caf90c197dfa114ce0a148a3ae055f8ffe62",
+   "base": "0x98950000",
+   "exe": true,
+   "path": "System/Postal2.exe"
+  },
+  {
+   "name": "window",
+   "file": "Window.dll",
+   "sha256": "f2b9064ba3b8cc67cab57e4df86304a218d463d5c5131e5ff0013195c7f17f61",
+   "base": "0x989c0000",
+   "exe": false,
+   "path": "System/Window.dll"
+  },
+  {
+   "name": "windrv",
+   "file": "WinDrv.dll",
+   "sha256": "d8d5666c715737aa1f170025b746466004c1e7a79eec6e1d895a161d2b26fb45",
+   "base": "0x98a70000",
+   "exe": false,
+   "path": "System/WinDrv.dll"
+  },
+  {
+   "name": "alaudio",
+   "file": "ALAudio.dll",
+   "sha256": "e117e5cb1d4fe065534c77f2ae86e62ca7b0ee9dd584f86cb786bf985e1f9cae",
+   "base": "0x98af0000",
+   "exe": false,
+   "path": "System/ALAudio.dll"
+  },
+  {
+   "name": "basefx",
+   "file": "BaseFX.dll",
+   "sha256": "519d47ccfe2211c4658d7dcb6d765a48df23e2af01382c5bb39d86fa17b31856",
+   "base": "0x98b20000",
+   "exe": false,
+   "path": "System/BaseFX.dll"
+  },
+  {
+   "name": "d3ddrv",
+   "file": "D3DDrv.dll",
+   "sha256": "0a4ddf00893adb7a9a7057e56aae0437ed82b0f39403d5e273201653daf13d53",
+   "base": "0x98b60000",
+   "exe": false,
+   "path": "System/D3DDrv.dll"
+  },
+  {
+   "name": "fpsgame",
+   "file": "FPSGame.dll",
+   "sha256": "5952eb8111009c02527485656ac5c129905dcc17501e3c3041f7d39e094652e9",
+   "base": "0x98c40000",
+   "exe": false,
+   "path": "System/FPSGame.dll"
+  },
+  {
+   "name": "opengldrv",
+   "file": "OpenGLDrv.dll",
+   "sha256": "afa79e93ef7d05858b47d57bf02937b4b9fbca8a22045160dd120659d5304db2",
+   "base": "0x98c90000",
+   "exe": false,
+   "path": "System/OpenGLDrv.dll"
+  },
+  {
+   "name": "shell",
+   "file": "Shell.dll",
+   "sha256": "6baaa7bdd4f2b755897e16599531e916ed41fc7bfd8f09e85bcd4d3538107a54",
+   "base": "0x98ce0000",
+   "exe": false,
+   "path": "System/Shell.dll"
+  }
+ ]
+}

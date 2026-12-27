@@ -1,0 +1,11 @@
+/* Times of the parts of a frame (phases.c). Does nothing in a usual build. */
+#ifndef P2_PHASES_H
+#define P2_PHASES_H
+void phases_install(void);
+int phases_go(const char *text);               /* the player goes to "X Y Z YAW TIMED"; -1: not now */
+void phases_command(const char *command);
+void phases_give(const char *class);
+void phases_fight(void);                        /* each frame: after the command "fight 1" the player cannot be hurt and has shots left */
+void phases_place(const char *text);            /* the same between the next two frames, asked for by another thread */
+extern int weapon_strip_own;                /* weapon_strip.c */
+#endif
