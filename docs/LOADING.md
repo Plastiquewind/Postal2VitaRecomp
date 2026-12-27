@@ -66,6 +66,35 @@ Following the list was also corrected (`follow`): a block that the game read aga
 
 The first start of each kind has no list and is slower: the menu after about 87 s. Writing the file took about 8 s in run 50, and 0.8 s with a larger buffer (run 51).
 
+## Loading a save from the menu (runs 60 and 62)
+
+Where the time goes, from the command to normal frames, with a clock around the steps in a build made for it. One save, in `suburbs-3`; three starts,
+which agreed within about 1%:
+
+| Part | Time |
+| --- | --- |
+| The first look at the save | 1.0 s |
+| The copy of the save to `LoadMe_0.usa` (from the gap in the log, not timed itself) | about 3.7 s |
+| Collecting garbage, for the menu's level | 8.2 s |
+| Loading the level; 17 s of it the card | 29.5 s |
+| Collecting garbage again | 12.9 s |
+| The terrain | 4.0 s |
+| 14 settings of the difficulty, each looked for in all objects | 3.0 s |
+| The first picture, with 23,026 draws instead of about 320 | 5.8 s |
+
+**The second collection is left out when it has nothing to clear** (`level_change.c`). `LoadMap` marks the new level's actors that are not in its
+list, and the collection clears all references to them. Without a marked actor it only frees what nothing refers to: 40 to 64 objects after loading
+a save on the PC, less than 100 KB, which go with the level instead. Saves had no marked actors (from `suburbs-3` and `ToraBora`). Levels
+from the game's files often have some (`suburbs-3` 395, `library1` 181, `Hospital` 8, `RWSBlock` none), and with them the collection stays.
+
+| Two starts each, taking turns | From the command to normal frames |
+| --- | --- |
+| With the second collection | 71.6 and 71.0 s |
+| Without | 58.4 and 58.0 s |
+
+On the PC a game that was loaded and saved again had the same 12,010 objects of the same classes both ways, and the next level change left the same
+objects and references. Hours of play from a loaded save were not tried.
+
 ## The splash picture
 
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It

@@ -3,7 +3,12 @@
  *
  * UGameEngine::LoadMap lets go of the old level and then loads the object MyLevel of the new map through Core's
  * StaticLoadObject. host_level_change_install puts itself into Engine's import of that function. At that moment
- * nothing needs the old level any more: what is carried over is already text. */
+ * nothing needs the old level any more: what is carried over is already text.
+ *
+ * When the new level is there, LoadMap marks its actors that are not in the level's list, and collects garbage once more, which
+ * clears every reference to the marked ones. That walk through 80,000 objects takes 13 s on the Vita. A saved game has no such
+ * actors, as only the listed ones are saved, and some levels have none: then the collection is left out. What nothing refers to,
+ * at most 100 KB in the levels tried, goes with the level. */
 #include "objects.h"
 #include "far_ticks.h"
 #include <strings.h>
@@ -12,6 +17,7 @@
 #define LEVEL_CLASS 0x986FC3A0u             /* ULevel::PrivateStaticClass */
 #define IMPORT_LOAD 0x9886B694u             /* Engine's imports: UObject::StaticLoadObject, UObject::CollectGarbage */
 #define IMPORT_COLLECT 0x9886B76Cu
+#define MARKED 0x400u                       /* RF_EliminateObject, in the flags at 1C */
 #define KEEP_NATIVE 0x04000000u             /* RF_Native, as LoadMap itself collects */
 
 #define AUDIO 0x986EFF28u                   /* USound::Audio, the sound subsystem or 0 */
@@ -21,7 +27,7 @@
 #define VIEWPORT 0x2Cu
 #define SET_VIEWPORT 0x78u                 /* in its table of methods */
 
-static uint32_t load_object;
+static uint32_t load_object, collect_garbage;
 uint32_t host_level_loads;                  /* how often this was asked for a level */
 
 static int by_value(const void *a, const void *b)
@@ -97,7 +103,7 @@ static void release_old_levels(void)
     if (!count) return;
     quiet();
     for (uint32_t i = 0; i < count; ++i) cleared += clear_references(packages[i]);
-    guest_call(MEM32(IMPORT_COLLECT), 1, &keep, 0);
+    guest_call(collect_garbage, 1, &keep, 0);
     uint32_t left = old_levels(packages, 8);
     host_log("level change: %u old level(s), %u stray references, %u KB before, %u KB after, %u still loaded\n", (unsigned)count,
              (unsigned)cleared, (unsigned)(before >> 10), (unsigned)(host_allocated >> 10), (unsigned)left);
@@ -112,9 +118,35 @@ RAW_(engine_StaticLoadObject)
     void_resolve(load_object)();
 }
 
+static uint32_t marked(void)
+{
+    const uint32_t list = MEM32(GOBJECTS), count = MEM32(GOBJECTS + 4);
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t object = MEM32(list + 4 * i);
+        found += object && (MEM32(object + 0x1C) & MARKED);
+    }
+    return found;
+}
+
+/* cdecl: the flags that keep an object. */
+RAW_(engine_CollectGarbage)
+{
+    static uint32_t loads;
+    if (loads != host_level_loads) {
+        loads = host_level_loads;
+        const uint32_t actors = marked();
+        host_log("level change: %u actors outside the list%s\n", (unsigned)actors, actors ? "" : ", no second collection");
+        if (!actors) { g_esp += 4; return; }
+    }
+    void_resolve(collect_garbage)();
+}
+
 void host_level_change_install(void)
 {
     int implemented;
     load_object = MEM32(IMPORT_LOAD);
     MEM32(IMPORT_LOAD) = host_import_address("engine", "engine_StaticLoadObject", &implemented);
+    collect_garbage = MEM32(IMPORT_COLLECT);
+    MEM32(IMPORT_COLLECT) = host_import_address("engine", "engine_CollectGarbage", &implemented);
 }

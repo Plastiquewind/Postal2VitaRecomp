@@ -91,7 +91,7 @@ SMALL_TEXT = ROOT / "tools/small_calls.h"
 
 
 # Read through pointers, and answered by the host (vita/host/allocator.c, level_change.c).
-NOT_DIRECT = {"?PointerHash@@YAKPBX@Z", "?StaticLoadObject@UObject@@SAPAV1@PAVUClass@@PAV1@PB_W2KPAVUPackageMap@@@Z"}
+NOT_DIRECT = {"?PointerHash@@YAKPBX@Z", "?CollectGarbage@UObject@@SAXK@Z", "?StaticLoadObject@UObject@@SAPAV1@PAVUClass@@PAV1@PB_W2KPAVUPackageMap@@@Z"}
 
 
 def core_calls():

@@ -48,7 +48,8 @@ The engine kept the old level next to the new one. Its `OBJ REFS` shows why: scr
 
 `vita/host/level_change.c` releases the old level before the new one loads. It takes over the import with which
 `UGameEngine::LoadMap` loads `MyLevel`, clears the variables in other objects that point into the old level, and has the
-engine collect garbage. The screens check for missing actors and create them again (read in their scripts).
+engine collect garbage. The screens check for missing actors and create them again (read in their scripts). The engine's own
+collection after the load is left out when it has nothing to clear (`docs/LOADING.md`).
 
 | Change, in the bytes the engine asks for | Before | Released to | Most during the whole run |
 | --- | --- | --- | --- |
