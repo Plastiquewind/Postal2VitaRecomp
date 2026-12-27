@@ -6,6 +6,7 @@
  * zone_distances is called from the translated code (HOOKS in tools/tune.py). */
 #include "shim.h"
 #include "second_core.h"
+#include "fast_save.h"
 
 void __real_sub_9802A540(void);             /* Core: FArchive::ByteOrderSerialize(data, length), returns the archive */
 void __real_sub_9805BAF0(void);             /* Core: ULinkerLoad::Serialize(data, length) */
@@ -51,7 +52,7 @@ void __wrap_sub_9802A540(void)
     second_core_finish();
     uint32_t archive = g_ecx, serialize = MEM32(MEM32(archive) + 4);
     if (serialize == NOTHING_SERIALIZE || (serialize == LOADER_SERIALIZE && from_loader(archive, ARG(0), (int32_t)ARG(1))) ||
-        (serialize == READER_SERIALIZE && from_reader(archive, ARG(0), (int32_t)ARG(1)))) {
+        (serialize == READER_SERIALIZE && from_reader(archive, ARG(0), (int32_t)ARG(1))) || save_bytes(archive, ARG(0), (int32_t)ARG(1))) {
         g_eax = archive;
         g_esp += 12;
         return;
@@ -86,6 +87,7 @@ void __wrap_sub_98029D80(void)
 void __wrap_sub_9806C8F0(void)
 {
     uint32_t archive = ARG(0), reader = 0;
+    if (MEM32(archive + IS_SAVING) && !MEM32(archive + IS_LOADING) && save_index(archive, ARG(1))) { g_eax = archive; g_esp += 4; return; }
     if (MEM32(archive + IS_LOADING) && !MEM32(archive + IS_SAVING) && MEM32(MEM32(archive) + 4) == LOADER_SERIALIZE) reader = MEM32(archive + LOADER_FILE);
     if (!reader || MEM32(MEM32(reader) + 4) != READER_SERIALIZE) { __real_sub_9806C8F0(); return; }
     uint32_t at = MEM32(reader + READER_AT), offset = at - MEM32(reader + READER_START), count = MEM32(reader + READER_COUNT);

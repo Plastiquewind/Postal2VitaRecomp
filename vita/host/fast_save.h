@@ -1,0 +1,5 @@
+/* Short ways for writing a saved game (fast_save.c). Both return 0 when the original has to do it. */
+#pragma once
+#include <stdint.h>
+int save_bytes(uint32_t archive, uint32_t from, int32_t length);
+int save_index(uint32_t archive, uint32_t number);

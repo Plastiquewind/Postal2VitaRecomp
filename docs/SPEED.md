@@ -602,8 +602,25 @@ the game on the renderer's processor at times. The times in this file from befor
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went
-from about 50 s to 27 s. What is left is the processor's work in Core's SavePackage; sampled on the PC, no single function stands out
-(`void_resolve` 14%, `980316A0` 10%). The recorded runs that decide what is compiled for speed (`tools/record.py`) should include a save.
+from about 50 s to 27 s. What is left is mostly the processor's work in Core's SavePackage, which goes through all objects three times. The recorded runs that
+decide what is compiled for speed (`tools/record.py`) should include a save.
+
+`fast_save.c` (runs 52 to 54) shortens that in two ways. The bytes, about 1.5 million small pieces and 1.8 million packed numbers, go straight into the
+file's buffer. Of 3.8 million properties, the two thirds that have the same bytes as the default are passed over with a list per class. The autosave at
+the start of `suburbs-3` on the Vita, from marks put between the parts for the measurement:
+
+| Part | before (two starts) | with both (one start) |
+| --- | --- | --- |
+| names and objects | 5.1, 5.1 s | 3.8 s |
+| what they refer to | 5.0, 5.1 s | 3.7 s |
+| writing | 11.1, 11.3 s | 8.4 s |
+| whole | 22.4, 22.8 s | 17.1 s |
+
+The finished version took 17.0 to 17.2 s in four starts, two of them with the measuring build (the log has a line `save: N ms`). With the file's buffer alone it was 19.6 s, one start. The time the card itself takes was not measured.
+
+The check build (`P2_SCENE_CHECK_BUILD`) lets the original write each piece and number again and compares each property that is passed over: none wrong
+in `suburbs-3`, `Hospital`, `ToraBora` and `library1` (5.0 million pieces, 8.8 million numbers, 8.5 million properties). A save written on the Vita was loaded there and on the PC; there the versions before and
+after this change had the same 1750 actors from it.
 
 ## Faults found by playing every level (after run 36)
 

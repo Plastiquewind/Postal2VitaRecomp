@@ -65,6 +65,7 @@ HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects
          (b"L_98477CE0:", b"scene_walk"), (b"L_984755DF:", b"scene_room"),               # vita/host/scene_walk.c
          (b"L_9840C1D2:", b"quiet_ticks"), (b"L_9840C222:", b"quiet_later"),             # vita/host/far_ticks.c
          (b"L_983EA78A:", b"zone_distances"),          # vita/host/fast_load.c
+         (b"L_98075DDE:", b"save_begins"), (b"L_98076F24:", b"save_ends"), (b"L_98043480:", b"save_skip"),     # vita/host/fast_save.c
          (b"L_98AF54D2:", b"sound_film"))              # vita/host/sound_actors.c
 
 # The elements of ALAudio.dll's lists: its update of the voices asks for one through these about 70 times a voice. Written out where they are called.
@@ -198,7 +199,7 @@ def one(job):
     text = x87_locals.apply_x87(protocol_transform.apply_protocol(source.read_bytes(), calls, module), plan)
     text = text.replace(b'#include "functions.h"', b'#include "' + module.encode() + b'/functions.h"', 1)
     for label, function in HOOKS:
-        if module in ("engine", "alaudio"):
+        if module in ("core", "engine", "alaudio"):
             text = text.replace(label, label + b" { void " + function + b"(void); RECOMP_PUBLISH(0xFFu); " + function + b"(); RECOMP_RELOAD(0xFFu); }")
     text = write_out(elements(text) if module == "alaudio" else text, slots[module])
     text = remember(without_clock(text, module))
