@@ -143,13 +143,24 @@ static void forget(void)
     list_count = 0;
 }
 void save_begins(void);
-void save_begins(void) { forget(); saving = 1; began = host_ticks_us(); }
+void save_begins(void)
+{
+    uint32_t none;
+    forget();
+    files_written(&none, &none, &none);
+    saving = 1;
+    began = host_ticks_us();
+}
 void save_ends(void);
 void save_ends(void)
 {
     saving = 0;
     forget();
-    host_log("save: %u ms\n", (unsigned)((host_ticks_us() - began) / 1000));
+    uint32_t card, wait, kb;
+    const uint32_t before = (uint32_t)((host_ticks_us() - began) / 1000);
+    files_written(&card, &wait, &kb);
+    host_log("save: %u ms, and %u ms for the last bytes; %u KB, the card needed %u ms, the game waited %u ms for it\n", (unsigned)before,
+             (unsigned)((host_ticks_us() - began) / 1000 - before), (unsigned)kb, (unsigned)card, (unsigned)wait);
 #ifdef P2_SCENE_CHECK_BUILD
     host_log("CHECK save: %u pieces, %u numbers, %u properties passed over, %u wrong\n", (unsigned)checked_bytes, (unsigned)checked_numbers, (unsigned)checked_properties,
              (unsigned)wrong);

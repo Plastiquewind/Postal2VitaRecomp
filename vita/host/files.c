@@ -3,6 +3,8 @@
  * the file systems this runs on (the Vita's, and Windows drives under WSL) ignore it. */
 #include "shim.h"
 #include "blocks.h"
+#include "fast_save.h"
+#include "gate.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -212,7 +214,7 @@ typedef struct {
     int64_t at;             /* a file's position */
     uint32_t cached;        /* names the file in the cache; 0 when it can change */
     char *path;             /* for those in the cache, which may be closed (fd -1) in between */
-    uint32_t used;
+    uint32_t used, error;   /* error: of a write that failed */
     int64_t size;
 } handle;
 #define HANDLES 256
@@ -286,45 +288,131 @@ static int file_of(handle *h)
     return h->fd;
 }
 /* A saved game has some 16 MB, which the engine writes 4 KB at a time. Each of those writes took the card about 12 ms, so
- * they are put together first. What waits here is written before anything reads, or asks for a size, and when the file closes. */
+ * they are put together first. What waits here is written before anything reads, or asks for a size, and when the file closes.
+ *
+ * A full buffer goes to a second thread, and the game goes on with the other buffer while the card works. The game waits when
+ * both are full. Only the game's side touches `gathered`; `given` belongs to the thread from gate_open(&to_write) until it
+ * opens `was_written`. A write that fails there is told to the game at its next write, flush or close of the file. */
 #define GATHER 0x40000
 static struct { handle *h; int64_t at; uint32_t size; } gathered;
-static char gathered_data[GATHER];
-static int write_all(handle *h, const char *from, uint32_t size, int64_t at)
+static char gathered_data[2][GATHER];
+static int filling;                         /* the buffer the game fills */
+static struct { handle *h; const char *from; uint32_t size, error; int64_t at; } given;
+static gate to_write, was_written;
+static int writer;                          /* 0: not tried, 1: runs, -1: there is none, the game writes itself */
+static struct { uint64_t card_us, wait_us; uint32_t kb; } writing;
+
+static uint32_t write_all(int fd, const char *from, uint32_t size, int64_t at)     /* returns the error, 0 for none */
 {
-    ++work.writes;
+    const uint64_t began = host_ticks_us();
+    uint32_t error = 0;
+    writing.kb += size >> 10;
     while (size) {
-        const ssize_t n = pwrite(h->fd, from, size, (off_t)at);
+        const ssize_t n = pwrite(fd, from, size, (off_t)at);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { guest_last_error = n < 0 ? error_of(errno) : 112; return 0; }       /* 112: the disk is full */
+        if (n <= 0) { error = n < 0 ? error_of(errno) : 112; break; }       /* 112: the disk is full */
         from += n; size -= (uint32_t)n; at += n;
     }
-    return 1;
+    writing.card_us += host_ticks_us() - began;
+    return error;
 }
-static int write_gathered(void)             /* 0: failed, and what waited is lost */
+static void write_given(void)
 {
-    handle *h = gathered.h;
+    for (;;) {
+        gate_wait(&to_write);
+        given.error = write_all(given.h->fd, given.from, given.size, given.at);
+        gate_open(&was_written);
+    }
+}
+#ifdef __vita__
+static int run_writer(SceSize size, void *arguments) { (void)size; (void)arguments; write_given(); return 0; }
+static int start_writer(void)               /* on the renderer's processor, which rests during a save; the third one has the sound */
+{
+    const SceUID thread = sceKernelCreateThread("writer", run_writer, 0x10000100 - 5, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
+    return thread >= 0 && sceKernelStartThread(thread, 0, NULL) >= 0;
+}
+#else
+static void *run_writer(void *arguments) { write_given(); return arguments; }
+static int start_writer(void) { pthread_t thread; return !pthread_create(&thread, NULL, run_writer, NULL) && !pthread_detach(thread); }
+#endif
+
+static void wait_for_writer(void)
+{
+    if (!given.h) return;
+    const uint64_t began = host_ticks_us();
+    gate_wait(&was_written);
+    writing.wait_us += host_ticks_us() - began;
+    if (given.error) given.h->error = given.error;
+    given.h = NULL;
+}
+static void give(void)                      /* what waits goes to the thread */
+{
+    if (!gathered.h) return;
+    wait_for_writer();
+    if (!writer) {
+        gate_new(&to_write, 0);
+        gate_new(&was_written, 0);
+        writer = start_writer() ? 1 : -1;
+        if (writer < 0) host_log("files: no thread for writing\n");
+    }
+    ++work.writes;
+    if (writer < 0) {
+        const uint64_t began = host_ticks_us();
+        const uint32_t error = write_all(gathered.h->fd, gathered_data[filling], gathered.size, gathered.at);
+        writing.wait_us += host_ticks_us() - began;
+        if (error) gathered.h->error = error;
+    } else {
+        given.h = gathered.h;
+        given.from = gathered_data[filling];
+        given.size = gathered.size;
+        given.at = gathered.at;
+        filling ^= 1;
+        gate_open(&to_write);
+    }
     gathered.h = NULL;
-    return !h || write_all(h, gathered_data, gathered.size, gathered.at);
+}
+static void write_gathered(void) { give(); wait_for_writer(); }     /* all is with the system then */
+static int was_whole(handle *h)             /* 0: something of the file could not be written */
+{
+    if (!h->error) return 1;
+    guest_last_error = h->error;
+    return 0;
 }
 static int write_through(handle *h, const char *from, uint32_t size)
 {
-    if (size >= GATHER) return write_gathered() && write_all(h, from, size, h->at);
+    if (size >= GATHER) {
+        write_gathered();
+        ++work.writes;
+        const uint32_t error = was_whole(h) ? write_all(h->fd, from, size, h->at) : 0;
+        if (error) h->error = error;
+        return was_whole(h);
+    }
     if (gathered.h != h || h->at < gathered.at || h->at > gathered.at + gathered.size || h->at + size > gathered.at + GATHER) {
-        if (!write_gathered()) return 0;
+        give();
+        if (!was_whole(h)) return 0;
         gathered.h = h;
         gathered.at = h->at;
         gathered.size = 0;
     }
     const uint32_t inside = (uint32_t)(h->at - gathered.at);
-    memcpy(gathered_data + inside, from, size);
+    memcpy(gathered_data[filling] + inside, from, size);
     if (inside + size > gathered.size) gathered.size = inside + size;
     return 1;
+}
+/* For the line about a save: the time the card needed, how long the game waited for it, and how much was written since the last call. */
+void files_written(uint32_t *card_ms, uint32_t *wait_ms, uint32_t *kb)
+{
+    write_gathered();
+    *card_ms = (uint32_t)(writing.card_us / 1000);
+    *wait_ms = (uint32_t)(writing.wait_us / 1000);
+    *kb = writing.kb;
+    memset(&writing, 0, sizeof writing);
 }
 static void forget_pieces(const handle *h);
 static int close_file(handle *h)
 {
-    const int whole = gathered.h != h || write_gathered();
+    if (gathered.h == h || given.h == h) write_gathered();
+    const int whole = was_whole(h);
     forget_pieces(h);
     if (h->fd >= 0) close(h->fd);
     free(h->path);
@@ -483,7 +571,7 @@ WINAPI_(WriteFile, 5)
 static int64_t size_of(const handle *h)
 {
     struct stat s;
-    if (gathered.h == h) write_gathered();
+    if (gathered.h == h || given.h == h) write_gathered();
     return h->cached ? h->size : fstat(h->fd, &s) ? -1 : (int64_t)s.st_size;
 }
 
@@ -518,7 +606,12 @@ WINAPI_(GetFileTime, 4)
     for (int i = 1; i < 4; ++i) if (ARG(i)) MEM64(ARG(i)) = filetime_of(s.st_mtime);
     return 1;
 }
-WINAPI_(FlushFileBuffers, 1) { return get_handle(ARG(0), A_FILE) != NULL && write_gathered(); }
+WINAPI_(FlushFileBuffers, 1)
+{
+    handle *h = get_handle(ARG(0), A_FILE);
+    write_gathered();
+    return h && was_whole(h);
+}
 
 /* ------------------------------------------------------------------ search */
 static int fold(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }

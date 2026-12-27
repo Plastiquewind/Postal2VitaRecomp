@@ -14,6 +14,7 @@
 #include "shim.h"
 #include "blocks.h"
 #include "corners.h"
+#include "gate.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <strings.h>
@@ -22,18 +23,6 @@
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
-typedef SceUID gate;
-static void gate_new(gate *s, int value) { *s = sceKernelCreateSema("blocks", 0, value, 1000000, NULL); }
-static void gate_wait(gate *s) { while (sceKernelWaitSema(*s, 1, NULL) < 0) sceKernelDelayThread(1000); }
-static void gate_open(gate *s) { sceKernelSignalSema(*s, 1); }
-#else
-#include <errno.h>
-#include <pthread.h>
-#include <semaphore.h>
-typedef sem_t gate;
-static void gate_new(gate *s, int value) { sem_init(s, 0, (unsigned)value); }
-static void gate_wait(gate *s) { while (sem_wait(s) && errno == EINTR); }
-static void gate_open(gate *s) { sem_post(s); }
 #endif
 
 #define MANY 1536u                          /* blocks while the game starts: 24 MB */

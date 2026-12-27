@@ -616,11 +616,23 @@ the start of `suburbs-3` on the Vita, from marks put between the parts for the m
 | writing | 11.1, 11.3 s | 8.4 s |
 | whole | 22.4, 22.8 s | 17.1 s |
 
-The finished version took 17.0 to 17.2 s in four starts, two of them with the measuring build (the log has a line `save: N ms`). With the file's buffer alone it was 19.6 s, one start. The time the card itself takes was not measured.
+The finished version took 17.0 to 17.2 s in four starts, two of them with the measuring build (the log has a line `save: N ms`). With the file's buffer alone it was 19.6 s, one start.
 
 The check build (`P2_SCENE_CHECK_BUILD`) lets the original write each piece and number again and compares each property that is passed over: none wrong
 in `suburbs-3`, `Hospital`, `ToraBora` and `library1` (5.0 million pieces, 8.8 million numbers, 8.5 million properties). A save written on the Vita was loaded there and on the PC; there the versions before and
 after this change had the same 1750 actors from it.
+
+**The card beside the game (run 56).** The card needs 3.4 to 3.5 s for the 15.8 MB. `files.c` now gives each full buffer of 256 KB to a second thread, and the game
+goes on with another one. Same place, four starts, both ways taking turns:
+
+| | save | the game waited for the card |
+| --- | --- | --- |
+| the game writes | 17.1, 17.1 s | 3.4, 3.4 s |
+| the thread writes | 15.3, 15.3 s | 1.6, 1.6 s |
+
+The rest of the wait comes when the engine fills buffers faster than the card empties them; more buffers were not tried. A second buffer costs 256 KB. When a
+write fails, the game hears of it at its next write or when it closes the file. On the PC, with a card made to be full at 4 MB or in the last piece, the
+game ended itself, as it does without the thread; after a failure in the last piece the old save was still there. The finished build took 14.9 s in one start (run 57).
 
 ## Faults found by playing every level (after run 36)
 
