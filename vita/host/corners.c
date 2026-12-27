@@ -187,14 +187,15 @@ static int find_places(void)
 /* The player walks about: no menu, map or other full screen, no pause. */
 static int playing(uint32_t level, uint32_t player)
 {
-    static uint32_t asked;
+    static uint32_t asked, loads;           /* a new level may lie where the menu's was, so the address alone does not tell them apart */
     static int menu;
     if (!level || !player || !MEM32(player + PAWN)) return 0;
-    if (asked != level) {
+    if (asked != level || loads != host_level_loads) {
         char name[64];
         object_name(name, object_package(level));
         menu = !strcasecmp(name, "Startup") || !strcasecmp(name, "Entry") || !strcasecmp(name, "Index") || !strncasecmp(name, "Intro", 5);
         asked = level;
+        loads = host_level_loads;
     }
     if (menu) return 0;
     if (!find_places()) return 1;           /* better buttons over a menu than none in the game */
@@ -211,8 +212,9 @@ static int is_a(uint32_t class, uint32_t wanted)
 /* The two weapon buttons zoom while the player dies or steers with the radar, and while a rifle's scope is used. */
 static int use_now(uint32_t player)
 {
-    static uint32_t asked_state, asked_weapon;
+    static uint32_t asked_state, asked_weapon, loads;
     static int camera, scoped;
+    if (loads != host_level_loads) { asked_state = asked_weapon = 0; camera = scoped = 0; zoomed = 0; loads = host_level_loads; }
     const uint32_t frame = MEM32(player + 0xC), state = frame ? MEM32(frame + 0x1C) : 0;    /* the state it is in, an object */
     if (state != asked_state) {
         char name[64] = "";
@@ -235,10 +237,10 @@ void corners_draw(void)
     static uint64_t lit_until[BUTTONS];
     static d3d_texture *picture;
     static int failed;
-    static uint32_t last_level;
+    static uint32_t last_level, loads;
     uint32_t level = 0;
     const uint32_t player = far_ticks_player(&level);
-    if (level != last_level) { crouching = 0; last_level = level; }
+    if (level != last_level || loads != host_level_loads) { crouching = 0; last_level = level; loads = host_level_loads; }
     shown = !failed && playing(level, player);
     if (!shown) return;
     if (!picture && !(picture = d3d8_picture(512, 256, F_DXT5, corner_icons[0]))) { failed = 1; return; }
