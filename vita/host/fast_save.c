@@ -148,6 +148,7 @@ void save_begins(void)
     uint32_t none;
     forget();
     files_written(&none, &none, &none);
+    files_save(1);
     saving = 1;
     began = host_ticks_us();
 }
@@ -159,6 +160,7 @@ void save_ends(void)
     uint32_t card, wait, kb;
     const uint32_t before = (uint32_t)((host_ticks_us() - began) / 1000);
     files_written(&card, &wait, &kb);
+    files_save(0);
     host_log("save: %u ms, and %u ms for the last bytes; %u KB, the card needed %u ms, the game waited %u ms for it\n", (unsigned)before,
              (unsigned)((host_ticks_us() - began) / 1000 - before), (unsigned)kb, (unsigned)card, (unsigned)wait);
 #ifdef P2_SCENE_CHECK_BUILD

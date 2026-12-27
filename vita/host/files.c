@@ -12,6 +12,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __vita__
+#include <psp2/kernel/sysmem.h>
+#endif
 
 #define ROOT "C:\\Postal2\\"
 static char game_root[256], data_root[256];
@@ -290,14 +293,20 @@ static int file_of(handle *h)
 /* A saved game has some 16 MB, which the engine writes 4 KB at a time. Each of those writes took the card about 12 ms, so
  * they are put together first. What waits here is written before anything reads, or asks for a size, and when the file closes.
  *
- * A full buffer goes to a second thread, and the game goes on with the other buffer while the card works. The game waits when
- * both are full. Only the game's side touches `gathered`; `given` belongs to the thread from gate_open(&to_write) until it
- * opens `was_written`. A write that fails there is told to the game at its next write, flush or close of the file. */
+ * A full buffer goes to a second thread, and the game goes on with the next one while the card works. The game waits when all
+ * are full. There are two; during a save there are more (files_save), as the engine at times makes bytes faster than the card
+ * takes them. Only the game's side touches `gathered` and the counts; a buffer and its `given` belong to the thread from
+ * gate_open(&to_write) until it opens `was_written` for them, both in the order of the buffers. A write that fails there is
+ * told to the game when it next waits for that buffer, at the latest when the file closes. */
 #define GATHER 0x40000
 static struct { handle *h; int64_t at; uint32_t size; } gathered;
-static char gathered_data[2][GATHER];
-static int filling;                         /* the buffer the game fills */
-static struct { handle *h; const char *from; uint32_t size, error; int64_t at; } given;
+#define ALWAYS 2u
+#define SAVE_BUFFERS 16u                    /* 4 MB; 8 MB were no faster */
+#define MOST (ALWAYS + SAVE_BUFFERS)
+static char gathered_data[ALWAYS][GATHER], *buffers[MOST] = {gathered_data[0], gathered_data[1]};
+static uint32_t buffer_count = ALWAYS, filling;                 /* filling: the buffer the game fills */
+static struct { handle *h; const char *from; uint32_t size, error; int64_t at; } given[MOST];     /* a ring */
+static uint32_t given_count, on_the_way;    /* how many were given so far, and how many of them the game has not waited for */
 static gate to_write, was_written;
 static int writer;                          /* 0: not tried, 1: runs, -1: there is none, the game writes itself */
 static struct { uint64_t card_us, wait_us; uint32_t kb; } writing;
@@ -318,9 +327,9 @@ static uint32_t write_all(int fd, const char *from, uint32_t size, int64_t at)  
 }
 static void write_given(void)
 {
-    for (;;) {
+    for (uint32_t i = 0;; i = (i + 1) % MOST) {
         gate_wait(&to_write);
-        given.error = write_all(given.h->fd, given.from, given.size, given.at);
+        given[i].error = write_all(given[i].h->fd, given[i].from, given[i].size, given[i].at);
         gate_open(&was_written);
     }
 }
@@ -336,19 +345,19 @@ static void *run_writer(void *arguments) { write_given(); return arguments; }
 static int start_writer(void) { pthread_t thread; return !pthread_create(&thread, NULL, run_writer, NULL) && !pthread_detach(thread); }
 #endif
 
-static void wait_for_writer(void)
+static void wait_for_oldest(void)
 {
-    if (!given.h) return;
+    const uint32_t i = (given_count + MOST - on_the_way) % MOST;
     const uint64_t began = host_ticks_us();
     gate_wait(&was_written);
     writing.wait_us += host_ticks_us() - began;
-    if (given.error) given.h->error = given.error;
-    given.h = NULL;
+    if (given[i].error) given[i].h->error = given[i].error;
+    --on_the_way;
 }
 static void give(void)                      /* what waits goes to the thread */
 {
     if (!gathered.h) return;
-    wait_for_writer();
+    if (on_the_way == buffer_count - 1) wait_for_oldest();
     if (!writer) {
         gate_new(&to_write, 0);
         gate_new(&was_written, 0);
@@ -358,20 +367,22 @@ static void give(void)                      /* what waits goes to the thread */
     ++work.writes;
     if (writer < 0) {
         const uint64_t began = host_ticks_us();
-        const uint32_t error = write_all(gathered.h->fd, gathered_data[filling], gathered.size, gathered.at);
+        const uint32_t error = write_all(gathered.h->fd, buffers[filling], gathered.size, gathered.at);
         writing.wait_us += host_ticks_us() - began;
         if (error) gathered.h->error = error;
     } else {
-        given.h = gathered.h;
-        given.from = gathered_data[filling];
-        given.size = gathered.size;
-        given.at = gathered.at;
-        filling ^= 1;
+        given[given_count].h = gathered.h;
+        given[given_count].from = buffers[filling];
+        given[given_count].size = gathered.size;
+        given[given_count].at = gathered.at;
+        given_count = (given_count + 1) % MOST;
+        filling = (filling + 1) % buffer_count;
+        ++on_the_way;
         gate_open(&to_write);
     }
     gathered.h = NULL;
 }
-static void write_gathered(void) { give(); wait_for_writer(); }     /* all is with the system then */
+static void write_gathered(void) { give(); while (on_the_way) wait_for_oldest(); }      /* all is with the system then */
 static int was_whole(handle *h)             /* 0: something of the file could not be written */
 {
     if (!h->error) return 1;
@@ -395,9 +406,41 @@ static int write_through(handle *h, const char *from, uint32_t size)
         gathered.size = 0;
     }
     const uint32_t inside = (uint32_t)(h->at - gathered.at);
-    memcpy(gathered_data[filling] + inside, from, size);
+    memcpy(buffers[filling] + inside, from, size);
     if (inside + size > gathered.size) gathered.size = inside + size;
     return 1;
+}
+/* More buffers while the game saves, when there is memory for them. */
+void files_save(int begins)
+{
+    static char *more;
+#ifdef __vita__
+    static SceUID block;
+#endif
+    write_gathered();
+    if (begins && !more) {
+#ifdef __vita__
+        void *base = NULL;
+        block = sceKernelAllocMemBlock("save", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, SAVE_BUFFERS * GATHER, NULL);
+        if (block >= 0 && sceKernelGetMemBlockBase(block, &base) >= 0) more = base;
+        else if (block >= 0) sceKernelFreeMemBlock(block);
+#else
+        void *base;
+        if (!posix_memalign(&base, 4096, SAVE_BUFFERS * GATHER)) more = base;
+#endif
+        if (!more) host_log("files: no memory for more buffers\n");
+        for (uint32_t i = 0; more && i < SAVE_BUFFERS; ++i) buffers[ALWAYS + i] = more + i * GATHER;
+    }
+    buffer_count = begins && more ? ALWAYS + SAVE_BUFFERS : ALWAYS;
+    filling = 0;
+    if (!begins && more) {
+#ifdef __vita__
+        sceKernelFreeMemBlock(block);
+#else
+        free(more);
+#endif
+        more = NULL;
+    }
 }
 /* For the line about a save: the time the card needed, how long the game waited for it, and how much was written since the last call. */
 void files_written(uint32_t *card_ms, uint32_t *wait_ms, uint32_t *kb)
@@ -411,7 +454,7 @@ void files_written(uint32_t *card_ms, uint32_t *wait_ms, uint32_t *kb)
 static void forget_pieces(const handle *h);
 static int close_file(handle *h)
 {
-    if (gathered.h == h || given.h == h) write_gathered();
+    if (gathered.h == h || on_the_way) write_gathered();
     const int whole = was_whole(h);
     forget_pieces(h);
     if (h->fd >= 0) close(h->fd);
@@ -571,7 +614,7 @@ WINAPI_(WriteFile, 5)
 static int64_t size_of(const handle *h)
 {
     struct stat s;
-    if (gathered.h == h || given.h == h) write_gathered();
+    if (gathered.h == h || on_the_way) write_gathered();
     return h->cached ? h->size : fstat(h->fd, &s) ? -1 : (int64_t)s.st_size;
 }
 

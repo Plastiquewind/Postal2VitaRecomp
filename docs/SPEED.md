@@ -630,9 +630,18 @@ goes on with another one. Same place, four starts, both ways taking turns:
 | the game writes | 17.1, 17.1 s | 3.4, 3.4 s |
 | the thread writes | 15.3, 15.3 s | 1.6, 1.6 s |
 
-The rest of the wait comes when the engine fills buffers faster than the card empties them; more buffers were not tried. A second buffer costs 256 KB. When a
-write fails, the game hears of it at its next write or when it closes the file. On the PC, with a card made to be full at 4 MB or in the last piece, the
-game ended itself, as it does without the thread; after a failure in the last piece the old save was still there. The finished build took 14.9 s in one start (run 57).
+The rest of the wait comes when the engine fills buffers faster than the card empties them. So a save gets 4 MB more of them (run 58), which go back when it
+ends; without that memory it goes on with the two. Two starts each, taking turns:
+
+| more buffers | save | the game waited for the card |
+| --- | --- | --- |
+| none | 15.3, 15.3 s | 1.7, 1.6 s |
+| 4 MB | 14.3, 14.4 s | 0.6, 0.6 s |
+| 8 MB | 14.3, 14.3 s | 0.6, 0.6 s |
+
+The two buffers that are always there take 512 KB. When a
+write fails, the game hears of it some writes later, at the latest when it closes the file. On the PC, with a card made to be full at 4 MB or in the last piece, the
+game ended itself, as it does without the thread; after a failure in the last piece the old save was still there. The build with two buffers took 14.9 s in one more start (run 57).
 
 ## Faults found by playing every level (after run 36)
 
