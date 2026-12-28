@@ -350,6 +350,7 @@ METHOD_(dev_Present, 5)
     corners_draw();
     gpu_present(back_buffer);
     if (d3d8_frames == 5) blocks_started();
+    blocks_picture();
     return 0;
 }
 METHOD_(dev_GetBackBuffer, 4) { ++back_buffer->o.references; MEM32(ARG(3)) = ADDRESS(back_buffer); return 0; }

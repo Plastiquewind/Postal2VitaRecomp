@@ -129,6 +129,25 @@ The save is another one than in run 65, so the times from the menu cannot be com
 On the PC the check build let the original mark everything again after each collection: in 13 collections, with four levels, the menu and a loaded save, the
 flags of all objects and names were the same, and so was the number of pointers. With an error put in on purpose it reported 37 differences.
 
+**Reading ahead for later levels** (`blocks.c`, "loading a level"). Every read of two loads was recorded on the Vita (run 70): 7,430 blocks of 16 KB from
+the game's files in 16.5 s, and 32 MB from a save of half that size in 4.7 s. The card gives 6 MB/s in scattered blocks of 16 KB and 12.8 MB/s in large
+pieces. Both loads needed the same blocks but for a few (6,210 of 6,224).
+
+So the first load of a level writes a list (`save/levels/NAME.list`, and `NAME+save.list` for its saved games), and later ones read ahead by it in the
+second thread. A save tells its level by the address in it. The save itself is read whole into memory at the beginning, also without a list. This
+borrows up to 24 MB until the first pictures, and only what leaves 10 MB free; a save without room there is read as before. A list that lacks more than
+an eighth is written anew. Lists are only hints: a damaged one is refused, and a wrong one costs time.
+
+| From the command to the first pictures or normal frames | Before | First load, no list | With a list |
+| --- | --- | --- | --- |
+| The save, from a level (run 72, to normal frames) | 50.8 s | 46.8 s | 40.5 and 39.3 s |
+| `library1` from `Hospital` (run 73, to the first picture) | 63.1 s | - | 51.3 s |
+| `Hospital` from `library1` (run 73, to the first picture) | - | 58.0 s | 46.7 s |
+
+From the menu the save took 38.1 s in run 73 and 48.6 s the old way in run 72, once each. The game still waits about 6 s for blocks that are on their
+way when a save loads, as only 4 to 6 MB are left for blocks beside the save. On the PC, `P2_VERIFY=1` with `--draw` compared 200,000 blocks and
+100,000 parts of saves with the files, none wrong; without `--draw` the PC test shows no pictures and reads nothing ahead for levels.
+
 ## The splash picture
 
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It

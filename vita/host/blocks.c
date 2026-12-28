@@ -15,9 +15,11 @@
 #include "blocks.h"
 #include "corners.h"
 #include "gate.h"
+#include <ctype.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #ifdef __vita__
 #include <psp2/kernel/cpu.h>
@@ -51,6 +53,7 @@ static uint32_t name_count = 1;
 
 /* What this start needed, and what an earlier one did. */
 static uint32_t *noted, noted_count, noted_room;
+static int loading_level(void);
 static uint32_t *list, list_count, list_at, needed_at;      /* list_at: read ahead to here; needed_at: the game is here */
 static int noting, reading, stop, finished, usable;       /* usable: the list and the pieces of an earlier start are here */
 static char list_path[300], root[256];
@@ -203,7 +206,8 @@ static void follow(uint32_t key)
     if (i == end) {
         for (uint32_t k = 1; k <= back; ++k) if (list[needed_at - k] == key) { strays = 0; return; }
         if (++strays <= 32) return;
-        end = needed_at + 8192 < list_count ? needed_at + 8192 : list_count;
+        const uint32_t most = loading_level() ? 1024 : 8192;    /* coming from another level the order differs in places */
+        end = needed_at + most < list_count ? needed_at + most : list_count;
         for (uint32_t seen = end; i < end; ++i) {
             if (list[i] == before) seen = i;
             else if (list[i] == key && seen < i && i - seen <= 16) break;
@@ -273,6 +277,7 @@ const char *blocks_get(uint32_t file, uint32_t at, int32_t *size, int32_t (*read
 }
 
 /* ---------------------------------------------------------------- reading ahead */
+static void read_level(void);
 static int by_place(const void *a, const void *b)
 {
     uint32_t x = slots[*(const uint16_t *)a].key, y = slots[*(const uint16_t *)b].key;
@@ -305,7 +310,7 @@ static int take_batch(uint16_t *batch)
 {
     if (list_at >= list_count) return -1;
     /* More at once when there is time: they are read in the order of the card, not of the list. */
-    uint32_t most = list_at < needed_at + 256 ? 32 : 128, open_slots = 0, next = 0, count = 0;
+    uint32_t most = loading_level() ? (list_at < needed_at + 256 ? 16 : 32) : list_at < needed_at + 256 ? 32 : 128, open_slots = 0, next = 0, count = 0;
     uint32_t border = clock_now > 128 ? clock_now - 128 : 0;        /* what the game has just read stays */
     for (uint32_t i = 0; i < slot_count; ++i) open_slots += !is_kept(&slots[i]);
     if (open_slots < SPARE + most) return 0;
@@ -380,7 +385,7 @@ static uint8_t *memory_new(uint32_t size)
     return base;
 }
 static void memory_free(void *base) { if (base) sceKernelFreeMemBlock(memory); }
-static int run(SceSize size, void *arguments) { (void)size; (void)arguments; read_ahead(); return sceKernelExitDeleteThread(0); }
+static int run(SceSize size, void *arguments) { (void)size; (void)arguments; if (loading_level()) read_level(); else read_ahead(); return sceKernelExitDeleteThread(0); }
 static int start_thread(void)
 {
     SceUID thread = sceKernelCreateThread("read ahead", run, 0x10000100 - 5, 0x8000, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
@@ -390,7 +395,7 @@ static int start_thread(void)
 /* Not from malloc, which has the size of the Vita's heap in tests. */
 static uint8_t *memory_new(uint32_t size) { void *p; return posix_memalign(&p, 4096, size) ? NULL : p; }
 static void memory_free(void *base) { free(base); }
-static void *run(void *arguments) { read_ahead(); return arguments; }
+static void *run(void *arguments) { if (loading_level()) read_level(); else read_ahead(); return arguments; }
 static int start_thread(void) { pthread_t thread; return !pthread_create(&thread, NULL, run, NULL) && !pthread_detach(thread); }
 #endif
 
@@ -641,6 +646,22 @@ void blocks_start(const char *game, const char *path)
     if (!start_thread()) { host_log("reading ahead: no thread\n"); reading = 0; }
 }
 
+/* The memory for many blocks goes back, with the guard. */
+static void few_blocks(void)
+{
+    held = MANY;
+    if (data != few_data) {
+        for (uint32_t i = 0; i < MANY; ++i) slots[i].state = EMPTY;
+        memset(heads, 0, sizeof heads);
+        data = few_data;
+        slot_count = FEW;
+    }
+    memory_free(many);
+    many = NULL;
+    free(noted);
+    noted = list = NULL;
+    noted_count = noted_room = 0;
+}
 /* The game shows its first scene: back to few blocks, and the file is written, or removed if this start needed much that it lacks. */
 void blocks_started(void)
 {
@@ -657,20 +678,263 @@ void blocks_started(void)
     if (!usable && noted_count) write_list();
     /* This start did not keep its pieces, so the next one makes the file. */
     if (usable && missed > (list_count + piece_count) / 20) { remove(list_path); host_log("reading ahead: much was missing, the next start makes a new list\n"); }
-    held = MANY;
     piece_count = 0;
     records = NULL;
-    if (data != few_data) {
-        for (uint32_t i = 0; i < MANY; ++i) slots[i].state = EMPTY;
-        memset(heads, 0, sizeof heads);
-        data = few_data;
-        slot_count = FEW;
-    }
-    memory_free(many);
-    many = NULL;
-    free(noted);
-    noted = list = NULL;
+    few_blocks();
     gate_open(&guard);
+}
+
+/* ---------------------------------------------------------------- loading a level */
+/* The same for each later level, with a list for each: most blocks a level needs are always the same. A saved game is another
+ * file each time, but the engine reads nearly all of it, some of it twice, so the second thread reads it whole first. The
+ * save has the address its level was opened by, which tells the list.
+ *
+ * This takes free memory from the beginning of the load until its first pictures, and leaves some for what else grows meanwhile. */
+#define LEVEL_MOST (24u << 20)
+#define LEVEL_LEAST (3u << 20)              /* for blocks */
+#define LEFT_FREE (10u << 20)
+#define LEVEL_MAGIC 0x314C3250u             /* "P2L1" */
+#define SAVE_PART 0x40000u
+#define NAME_WITHIN 0x180000u               /* of a save that has no room: the name of its level is at about 440 KB */
+static struct {
+    int active, arrived, done;              /* arrived: the level is there; done: LoadMap has ended, and its first pictures are still to come */
+    uint32_t pictures, save_size, save_there, save_used;
+    uint8_t *save;
+    int save_ended;                         /* the file is no longer what was read, or could not be */
+    char save_path[900], file[900], name[64];
+    uint64_t began;
+} level;
+static int loading_level(void) { return level.active; }
+
+/* A head, the names of the files, each with a 0 behind it, and the list. Only a hint, as the one of a start without its pieces. */
+typedef struct { uint32_t magic, names, letters, blocks, sum; } level_head;
+static void level_path(char *out, size_t size, const char *end)
+{
+    const char *slash = strrchr(list_path, '/');
+    snprintf(out, size, "%.*s/levels", slash ? (int)(slash - list_path) : 0, list_path);
+    if (*end) { mkdir(out, 0777); snprintf(out + strlen(out), size - strlen(out), "/%s.%s", level.name, end); }
+}
+static uint32_t *level_read(uint32_t *count)
+{
+    char path[400];
+    level_head head;
+    uint8_t *rest = NULL;
+    level_path(path, sizeof path, "list");
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    int good = fread(&head, sizeof head, 1, f) == 1 && head.magic == LEVEL_MAGIC && head.names < NAMES && head.letters < 0x100000u && head.letters % 4 == 0 && head.blocks < 200000u;
+    const uint32_t size = good ? head.letters + 4 * head.blocks : 0;
+    good = good && size && (rest = malloc(size)) && fread(rest, size, 1, f) == 1 && sum_of(2166136261u, rest, size) == head.sum;
+    fclose(f);
+    uint32_t *numbers = good ? malloc(4 * (head.names + 1)) : NULL;
+    const char *at = (const char *)rest, *end = at + (good ? head.letters : 0);
+    for (uint32_t i = 0; numbers && i < head.names; ++i) {
+        const char *zero = memchr(at, 0, (size_t)(end - at));
+        char name[600];
+        if (!zero) { good = 0; break; }
+        snprintf(name, sizeof name, "%s%s", root, at);
+        numbers[i] = blocks_file(name);
+        at = zero + 1;
+    }
+    if (good && numbers) {
+        memmove(rest, rest + head.letters, 4 * head.blocks);
+        uint32_t *keys = (uint32_t *)(void *)rest;
+        for (uint32_t i = 0; i < head.blocks && good; ++i) {
+            if (keys[i] >> 20 >= head.names) good = 0;
+            else keys[i] = numbers[keys[i] >> 20] << 20 | (keys[i] & 0xFFFFFu);
+        }
+    }
+    free(numbers);
+    if (!good || !numbers) { free(rest); host_log("reading ahead: %s is not used\n", path); return NULL; }
+    *count = head.blocks;
+    return (uint32_t *)(void *)rest;
+}
+static void level_write(void)
+{
+    char path[400], part[400];
+    level_head head = {.magic = LEVEL_MAGIC, .blocks = noted_count};
+    uint32_t *numbers = calloc(name_count, 4), room = 4;
+    for (uint32_t i = 1; i < name_count; ++i) room += (uint32_t)strlen(names[i]) + 1;
+    char *letters = calloc(1, room);
+    if (numbers && letters) {
+        for (uint32_t i = 0; i < noted_count; ++i) {
+            const uint32_t file = noted[i] >> 20;
+            if (!numbers[file]) {
+                numbers[file] = ++head.names;
+                head.letters += (uint32_t)sprintf(letters + head.letters, "%s", names[file] + strlen(root)) + 1;
+            }
+            noted[i] = (numbers[file] - 1) << 20 | (noted[i] & 0xFFFFFu);
+        }
+        head.letters = (head.letters + 3u) & ~3u;
+        head.sum = sum_of(sum_of(2166136261u, letters, head.letters), noted, 4 * noted_count);
+        level_path(part, sizeof part, "new");
+        level_path(path, sizeof path, "list");
+        FILE *f = fopen(part, "wb");
+        int good = f && fwrite(&head, sizeof head, 1, f) == 1 && fwrite(letters, head.letters, 1, f) == 1 && fwrite(noted, 4 * noted_count, 1, f) == 1;
+        if (f) good &= !fclose(f);
+        if (good) { remove(path); good = !rename(part, path); }
+        if (f && !good) remove(part);
+        host_log("reading ahead: a new list for %s, %u blocks%s\n", level.name, (unsigned)head.blocks, good ? "" : ", could not be written");
+    }
+    free(numbers);
+    free(letters);
+}
+
+/* The level's name in the save, from the address it was opened by: the protocol "postal2", no host, the map with or without its
+ * ending. Each text has its length with the 0 at its end in front. */
+static void level_name_in(const uint8_t *from, uint32_t size)
+{
+    static const uint8_t before[] = "\x08postal2\0";       /* and the 0 of this text is the empty host */
+    const uint8_t *end = from + size;
+    for (const uint8_t *p = from; end - p > 80 && (p = memchr(p, before[0], (size_t)(end - p - 80))); ++p) {
+        if (memcmp(p, before, sizeof before)) continue;
+        const uint8_t *map = p + sizeof before;
+        const uint32_t length = *map++;
+        uint32_t n = 0;
+        if (length < 2 || length > 48 || map[length - 1]) continue;
+        while (isalnum(map[n]) || map[n] == '-' || map[n] == '_') ++n;
+        if (n && (n == length - 1 || map[n] == '.')) { snprintf(level.name, sizeof level.name, "%.*s+save", (int)n, (const char *)map); return; }
+    }
+}
+static void tell_the_game(void)
+{
+    if (waits_for_block) { waits_for_block = 0; gate_open(&arrived); }
+}
+/* The second thread, from the beginning of a load */
+static void read_level(void)
+{
+    if (level.save) {
+        const int fd = open(level.save_path, O_RDONLY);
+        uint32_t done = 0;
+        while (fd >= 0 && !stop && done < level.save_size) {
+            const uint32_t left = level.save_size - done;
+            const ssize_t n = pread(fd, level.save + done, left < SAVE_PART ? left : SAVE_PART, (off_t)done);
+            if (n <= 0) break;
+            done += (uint32_t)n;
+            gate_wait(&guard);
+            level.save_there = done;
+            tell_the_game();
+            gate_open(&guard);
+        }
+        if (fd >= 0) close(fd);
+        gate_wait(&guard);
+        if (done < level.save_size) level.save_ended = 1;
+        tell_the_game();
+        gate_open(&guard);
+        if (done == level.save_size) level_name_in(level.save, done);
+    } else if (level.save_path[0]) {
+        uint8_t *front = malloc(NAME_WITHIN);
+        const int fd = front ? open(level.save_path, O_RDONLY) : -1;
+        const ssize_t n = fd >= 0 ? pread(fd, front, NAME_WITHIN, 0) : 0;
+        if (n > 0) level_name_in(front, (uint32_t)n);
+        if (fd >= 0) close(fd);
+        free(front);
+    }
+    uint32_t count = 0, *read = level.name[0] && !stop ? level_read(&count) : NULL;
+    gate_wait(&guard);
+    if (read) {
+        list = read;
+        list_count = count;
+        for (uint32_t i = 0; i < noted_count; ++i) follow(noted[i]);        /* where the game is by now */
+    }
+    gate_open(&guard);
+    read_ahead();                           /* without a list it only ends */
+}
+
+/* The save, or -1 when it has to be read from the file */
+int32_t blocks_save(const char *path, int64_t at, void *to, uint32_t size)
+{
+    if (!level.save || level.save_ended || strcmp(path, level.save_path)) return -1;
+    if (at >= level.save_size) return 0;
+    if (size > level.save_size - (uint32_t)at) size = level.save_size - (uint32_t)at;
+    gate_wait(&guard);
+    while (!level.save_ended && level.save_there < (uint32_t)at + size) {
+        waits_for_block = 1;
+        gate_open(&guard);
+        gate_wait(&arrived);
+        gate_wait(&guard);
+    }
+    const int ended = level.save_ended;
+    gate_open(&guard);
+    if (ended) return -1;
+    memcpy(to, level.save + at, size);
+    ++level.save_used;
+    return (int32_t)size;
+}
+/* The file is written, moved or deleted; NULL for any. */
+void blocks_save_ends(const char *path) { if (level.save && (!path || !strcasecmp(path, level.save_path))) level.save_ended = 1; }
+
+static void level_ends(void)
+{
+    gate_wait(&guard);
+    stop = 1;
+    if (waits_for_room) { waits_for_room = 0; gate_open(&room); }
+    while (reading) { gate_open(&guard); usleep(1000); gate_wait(&guard); }
+    noting = 0;
+    host_log("reading ahead: %s in %u ms with %u blocks of memory, %u blocks in %u reads, %u of a list of %u; the game waited for %u, %u ms, and read %u itself; "
+             "save: %u KB, used %u times%s\n", level.name[0] ? level.name : "a level", (unsigned)((host_ticks_us() - level.began) / 1000), (unsigned)slot_count,
+             (unsigned)ahead_blocks, (unsigned)ahead_reads, (unsigned)list_at, (unsigned)list_count, (unsigned)late, (unsigned)(late_us / 1000), (unsigned)missed,
+             (unsigned)(level.save_there >> 10), (unsigned)level.save_used, level.save_ended ? ", not to the end" : "");
+    if (level.arrived && level.name[0] && noted_count > 200 && (!list || missed > list_count / 8)) level_write();
+    level.active = 0;
+    level.save = NULL;
+    free(list);
+    few_blocks();
+    gate_open(&guard);
+}
+static uint32_t memory_for_level(void)
+{
+#ifdef __vita__
+    SceKernelFreeMemorySizeInfo left = {.size = sizeof left};
+    if (sceKernelGetFreeMemorySize(&left) < 0 || left.size_user <= (int)LEFT_FREE) return 0;
+    const uint32_t most = (uint32_t)left.size_user - LEFT_FREE;
+    return most < LEVEL_MOST ? most & ~0xFFFFu : LEVEL_MOST;
+#else
+    return LEVEL_MOST;
+#endif
+}
+/* `file` is the level's file; `save_size` is 0 for one of the game's own levels. */
+void blocks_level(const char *file, uint32_t save_size)
+{
+    if (!finished || (level.active && !level.arrived && !strcmp(level.file, file))) return;       /* the engine asks twice for each */
+    if (level.active) level_ends();         /* that one never came */
+    const uint32_t memory_size = memory_for_level(), save_room = (save_size + BLOCK - 1) & ~(BLOCK - 1);
+    if (memory_size < LEVEL_LEAST || !(many = memory_new(memory_size))) { host_log("reading ahead: no memory for a level\n"); return; }
+    memset(&level, 0, sizeof level);
+    level.active = 1;
+    level.began = host_ticks_us();
+    snprintf(level.file, sizeof level.file, "%s", file);
+    if (!save_size) {
+        const char *name = file + strlen(file);
+        while (name > file && !strchr("/\\:", name[-1])) --name;
+        const char *dot = strrchr(name, '.');
+        snprintf(level.name, sizeof level.name, "%.*s", dot ? (int)(dot - name) : 40, name);
+    } else {
+        snprintf(level.save_path, sizeof level.save_path, "%s", file);
+        if (save_room <= memory_size - LEVEL_LEAST) { level.save = many; level.save_size = save_size; }
+    }
+    const uint32_t before = level.save ? save_room : 0;
+    held = MANY;
+    memset(slots, 0, sizeof slots);
+    memset(heads, 0, sizeof heads);
+    memset(recent, 0, sizeof recent);
+    data = (char (*)[BLOCK])(void *)(many + before);
+    slot_count = (memory_size - before) / BLOCK;
+    noted_count = list_count = list_at = needed_at = late = missed = ahead_blocks = ahead_reads = 0;
+    late_us = 0;
+    stop = 0;
+    noting = reading = 1;
+    if (!start_thread()) { host_log("reading ahead: no thread\n"); reading = 0; level.save_ended = 1; }
+}
+void blocks_level_arrived(void) { level.arrived = 1; }
+/* The end of UGameEngine::LoadMap, called from the translated code (HOOKS in tools/tune.py) */
+void level_done(void);
+void level_done(void) { level.done = 1; level.pictures = 0; }
+
+/* Each picture: the first ones after a load still read much. When no level comes, it ends too. */
+void blocks_picture(void)
+{
+    if (level.active && ++level.pictures >= (level.done ? 3u : 1000u)) level_ends();
 }
 
 /* How far the start is, from 0 to 1000. Without a list, by what the game needed when this was written. */

@@ -189,6 +189,7 @@ static void lend_ends(int save_changes, int keep)       /* or the copy is writte
     lent[0] = stand_in[0] = 0;
     int fine = 1;
     if (save_changes) {
+        blocks_save_ends(from);
         unlink(to);
         follow_save(from, to, 1);
         fine = !rename(from, to) || !copy_file(from, to);
@@ -213,6 +214,7 @@ static int find_path(char *out, size_t size, const char *windows_path, int writi
     }
     int changed = entry_at(out) != NULL;
     if (writing) {
+        blocks_save_ends(out);
         make_folders(out);
         snprintf(original, sizeof original, "%s/%s", game_root, name);
         const entry *e = keep && !changed ? entry_at(original) : NULL;
@@ -632,6 +634,22 @@ WINAPI_(ReadFile, 5)
     handle *h = get_handle(ARG(0), A_FILE);
     uint32_t done = 0;
     if (h && !h->cached) write_gathered();
+    if (h && !h->cached && ARG(2)) {
+        const int32_t n = blocks_save(h->path, h->at, ARGP(char, 1), ARG(2));
+        if (n >= 0) {
+#ifndef __vita__
+            static uint32_t checked, wrong;     /* P2_VERIFY: compares with the file */
+            static char again[BLOCK];
+            if (getenv("P2_VERIFY") && n <= (int32_t)BLOCK) {
+                if (pread(file_of(h), again, ARG(2) < BLOCK ? ARG(2) : BLOCK, h->at) != n || memcmp(again, ARGP(char, 1), (size_t)n)) { ++wrong; host_log("VERIFY a part of the save is wrong\n"); }
+                if (++checked % 5000 == 0) host_log("VERIFY %u parts of the save, %u wrong\n", (unsigned)checked, (unsigned)wrong);
+            }
+#endif
+            h->at += n;
+            if (ARG(3)) MEM32(ARG(3)) = (uint32_t)n;
+            return 1;
+        }
+    }
     while (h && done < ARG(2)) {
         char *to = ARGP(char, 1) + done;
         uint32_t size = ARG(2) - done;
@@ -812,6 +830,7 @@ static uint32_t delete_file(const char *name)
         }
     }
     if (!file_path(path, sizeof path, name, 0, 0)) { guest_last_error = 2; return 0; }
+    blocks_save_ends(path);
     if (!in_data(path) || unlink(path)) { guest_last_error = 5; return 0; }
     forget_data_folders();
     return 1;
@@ -841,6 +860,7 @@ static uint32_t move_file(const char *from, const char *to, int keep)
     if (!file_path(source, sizeof source, from, 0, 0)) { guest_last_error = 2; return 0; }
     if (keep && in_data(source) && lend(source, to)) return 1;
     if (!file_path(target, sizeof target, to, 1, 0)) { guest_last_error = 3; return 0; }
+    if (!keep) blocks_save_ends(source);
     int moved = !keep && in_data(source) && !rename(source, target);
     forget_data_folders();
     if (moved) return 1;
@@ -905,3 +925,15 @@ static const char *directory_text(void)
 }
 WINAPI_(GetCurrentDirectoryA, 2) { return (uint32_t)snprintf(ARGP(char, 1), ARG(0), "%s", directory_text()); }
 WINAPI_(GetCurrentDirectoryW, 2) { return (uint32_t)w_widen(ARGP(wchar16, 1), directory_text(), ARG(0)); }
+
+/* The engine is about to load this level, given without its folder and ending, or this saved game. */
+void files_level(const char *name)
+{
+    char path[900];
+    const char *ending = strrchr(name, '.');
+    write_gathered();
+    if (!ending || strcasecmp(ending, ".usa")) { blocks_level(name, 0); return; }
+    if (!file_path(path, sizeof path, name, 0, 0)) return;
+    const entry *e = in_data(path) ? entry_at(path) : NULL;
+    if (e && e->size) blocks_level(path, e->size);
+}

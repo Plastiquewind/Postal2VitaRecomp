@@ -9,6 +9,7 @@
  * clears every reference to the marked ones. That walk through 80,000 objects takes 13 s on the Vita. A saved game has no such
  * actors, as only the listed ones are saved, and some levels have none: then the collection is left out. What nothing refers to,
  * at most 100 KB in the levels tried, goes with the level. */
+#include "blocks.h"
 #include "objects.h"
 #include "far_ticks.h"
 #include <strings.h>
@@ -114,8 +115,15 @@ RAW_(engine_StaticLoadObject)
 {
     char name[16] = "";
     if (ARG(0) == LEVEL_CLASS && ARG(4) == 1 && ARG(2)) w_narrow(name, ARGP(wchar16, 2), sizeof name);
-    if (!strcmp(name, "MyLevel")) { ++host_level_loads; far_ticks_forget(); release_old_levels(); }
+    const int loads = !strcmp(name, "MyLevel");
+    if (ARG(0) == LEVEL_CLASS && ARG(3)) {
+        char file[300];
+        w_narrow(file, ARGP(wchar16, 3), sizeof file);
+        files_level(file);
+    }
+    if (loads) { ++host_level_loads; far_ticks_forget(); release_old_levels(); }
     void_resolve(load_object)();
+    if (loads && g_eax) blocks_level_arrived();
 }
 
 static uint32_t marked(void)

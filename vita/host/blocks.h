@@ -12,6 +12,12 @@ const char *blocks_piece(uint32_t file, uint32_t at, uint32_t inside, uint32_t s
 void blocks_used(uint32_t file, uint32_t at, uint32_t inside, uint32_t size, const char *block);   /* what the game took of a block */
 int files_stamp(const char *path, uint32_t *size, uint32_t *stamp);     /* files.c: a file's size and time, 0 when there is none */
 uint32_t blocks_progress(void);
+void files_level(const char *name);            /* files.c: the same with the game's name for the file */
+void blocks_level(const char *file, uint32_t save_size);       /* a level is about to load; the size of a saved game, else 0 */
+void blocks_level_arrived(void);
+void blocks_picture(void);                     /* at each picture */
+int32_t blocks_save(const char *path, int64_t at, void *to, uint32_t size);    /* from the save in memory; -1: read the file */
+void blocks_save_ends(const char *path);       /* the file changes; NULL: any */
 void blocks_line(void);
 
 #endif
