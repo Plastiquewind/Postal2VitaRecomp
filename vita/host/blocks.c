@@ -113,11 +113,17 @@ uint32_t blocks_file(const char *path)
  *   `if (!PlatformIsWindows())` (JumpIfNot, 07) becomes a jump (06) to its end.
  * - ShellRootWindow.MinRes, the smallest picture for menus: they switch to it from anything narrower. 1024 x 768 is not the
  *   shape of the Vita's screen, 1060 x 600 is, and the game takes 1024 x 600 as the least itself.
+ * - MenuVideo.UpdateAvailableResolutions leaves out pictures under 1024 x 600, which is everything the Vita has (d3d8.c): now those
+ *   under 640 x 400.
+ * - MenuVideo.strDefaultRes, the size that "Restore Defaults" of that menu sets: the screen's instead of 1280 x 720.
  * In ButtonIcons.utx, the pictures of buttons in the game's hints: the names PS3_L2 and PS3_R2 lead to the keys L and R there. */
 static const struct { const char *name; uint32_t at; uint8_t size, old[13], new[13]; } changes[] = {
     {"/System/Shell.u", 0x10863B, 13, {0x07, 0x0D, 0x00, 0x81, 0x1C, 0xC9, 0x03, 0x16, 0x16, 0x04, 0x0B, 0x07, 0x3D},
      {0x06, 0xA2, 0x06, 0x81, 0x1C, 0xC9, 0x03, 0x16, 0x16, 0x04, 0x0B, 0x07, 0x3D}},
     {"/System/Shell.u", 0x124BF, 10, "\0111024x768", "\0111060x600"},
+    {"/System/Shell.u", 0x102AF0, 5, {0x1D, 0x00, 0x04, 0x00, 0x00}, {0x1D, 0x80, 0x02, 0x00, 0x00}},
+    {"/System/Shell.u", 0x102AFD, 5, {0x1D, 0x58, 0x02, 0x00, 0x00}, {0x1D, 0x90, 0x01, 0x00, 0x00}},
+    {"/System/Shell.u", 0x2B2C1, 10, "\0111280x720", "\011960x544 "},
     {"/Textures/ButtonIcons.utx", 0x6DFBDD, 4, {0x57, 0xC9, 0xBD, 0x03}, {0x67, 0xB4, 0xA4, 0x01}},
     {"/Textures/ButtonIcons.utx", 0x6DFC16, 4, {0x63, 0xCC, 0xC3, 0x03}, {0x77, 0xC9, 0xCC, 0x01}}};
 /* L1, R1, L3 and R3 there become the buttons on the touch screen (corners.c). Where each picture is, and sums of its parts in the

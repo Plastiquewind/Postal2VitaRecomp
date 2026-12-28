@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "shim.h"
 #include "shared_keys.h"
+#include "picture_size.h"
 uint32_t newlib_taken(void);            /* newlib_heap.c */
 #include <signal.h>
 #include <stdio.h>
@@ -120,6 +121,7 @@ int main(int argc, char **argv)
     const int signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTERM};
     for (unsigned i = 0; i < sizeof signals / sizeof *signals; ++i) sigaction(signals[i], &action, NULL);
     files_init(argv[2], argv[3], argc > 4 ? argv[4] : "");
+    picture_size_start(argv[3]);
     start_samples();
     if (argc > 4) guest_command_line = argv[4];
     host_exit(boot(argv[1]));

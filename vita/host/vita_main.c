@@ -8,6 +8,7 @@
 #include "shared_keys.h"
 #include "sound.h"
 #include "splash.h"
+#include "picture_size.h"
 #include <kubridge.h>
 #include <malloc.h>
 #include <psp2/ctrl.h>
@@ -220,36 +221,6 @@ void host_frame(void)
     if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0 && (pad.buttons & both) == both) host_exit(0);
 }
 
-/* The game keeps the size of its picture when it ends, and in the menu that is the menu's: the next start, and the levels,
- * would have it too. So each start puts the screen's size back. */
-static void screen_size(const char *path)
-{
-    static const struct { const char *name, *value; } sizes[] = {{"\nWindowedViewportX=", "960"}, {"\nWindowedViewportY=", "544"}};
-    uint32_t size = 0;
-    int changed = 0;
-    char *old = (char *)host_read_file(path, &size), *out = old ? malloc(size + 256) : NULL;
-    uint32_t from = 0, to = 0;
-    while (out && from < size && to < size + 200) {
-        int i = 0;
-        for (; i < 2; ++i) if (size - from > strlen(sizes[i].name) && !memcmp(old + from, sizes[i].name, strlen(sizes[i].name))) break;
-        if (i == 2) { out[to++] = old[from++]; continue; }
-        uint32_t name = (uint32_t)strlen(sizes[i].name), end = from + name;
-        while (end < size && old[end] >= '0' && old[end] <= '9') ++end;
-        changed |= end - from - name != 3 || memcmp(old + from + name, sizes[i].value, 3);
-        memcpy(out + to, old + from, name);
-        memcpy(out + to + name, sizes[i].value, 3);
-        to += name + 3;
-        from = end;
-    }
-    if (changed && from == size) {
-        SceUID file = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-        if (file >= 0) { sceIoWrite(file, out, to); sceIoClose(file); }
-        host_log("the picture's size is 960 x 544 again\n");
-    }
-    free(out);
-    free(old);
-}
-
 int main(void)
 {
     static char line[300] = "Postal2.exe ";
@@ -280,7 +251,7 @@ int main(void)
     memory_line("at the start");
     host_pad_start();
     splash_show(FOLDER "game/System/Postal2Splash.bmp");
-    screen_size(FOLDER "save/System/Postal2.ini");
+    picture_size_start(FOLDER "save");
     gpu_make_shaders();
     /* args.txt: more words for the command line, such as a map's name. */
     char *more = (char *)host_read_file(FOLDER "args.txt", &size);

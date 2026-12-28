@@ -54,5 +54,11 @@ is read, which has the shape of the Vita's screen. The advertisement and the web
 
 START opens the menu during play but does not close it; circle does (tried on the PC, twice in one run).
 
-The game saves the size of its picture when it ends, in the menu that of the menu, and starts with it. `vita_main.c` puts 960x544 back
-at each start (`screen_size`).
+The video menu offers 960x544, 840x476 and 720x408 (`picture_size.c`), all in the shape of the screen; the smaller ones are scaled up to it. The
+game's script leaves out everything under 1024x600, so the list was empty before `blocks.c` changed that limit to 640x400. "Restore
+Defaults" there set 1280x720, now 960x544. Menus themselves stay at 1060x600. A new size shows when the menu is left. Answering "No" to the
+question after "Apply" does not take a size back: the game does that only for sizes that are not below the menu's.
+Tried on the PC, not on the Vita; whether the smaller sizes are faster there was not measured.
+
+The game saves the size of its picture when it ends, in the menu that of the menu, and starts with it. `picture_size.c` keeps the last
+size chosen for play in `save/picture.txt` and puts it back at each start.

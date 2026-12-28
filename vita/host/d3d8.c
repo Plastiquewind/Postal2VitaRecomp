@@ -6,6 +6,7 @@
  * here stops the game with its name. */
 #include "shim.h"
 #include "d3d8.h"
+#include "picture_size.h"
 #include "corners.h"
 #include "blocks.h"
 
@@ -244,6 +245,12 @@ static uint32_t mode(uint32_t *m)
     m[0] = SCREEN_WIDTH; m[1] = SCREEN_HEIGHT; m[2] = 60; m[3] = F_X8R8G8B8;
     return 0;
 }
+static uint32_t offered_mode(uint32_t which, uint32_t *m)
+{
+    mode(m);
+    picture_size(which, &m[0], &m[1]);
+    return 0;
+}
 ANSWER_(d3_GetAdapterCount, 1, 1)
 METHOD_(d3_GetAdapterIdentifier, 4)
 {
@@ -253,8 +260,8 @@ METHOD_(d3_GetAdapterIdentifier, 4)
     strcpy(id + 512, "PlayStation Vita");
     return 0;
 }
-ANSWER_(d3_GetAdapterModeCount, 2, 1)
-METHOD_(d3_EnumAdapterModes, 4) { return ARG(2) ? INVALID : mode(ARGP(uint32_t, 3)); }
+ANSWER_(d3_GetAdapterModeCount, 2, PICTURE_SIZES)
+METHOD_(d3_EnumAdapterModes, 4) { return ARG(2) < PICTURE_SIZES ? offered_mode(ARG(2), ARGP(uint32_t, 3)) : INVALID; }
 METHOD_(d3_GetAdapterDisplayMode, 3) { return mode(ARGP(uint32_t, 2)); }
 METHOD_(d3_CheckDeviceType, 6) { return ARG(2) == 1 ? 0 : NOTAVAILABLE; }
 METHOD_(d3_CheckDeviceFormat, 7)
@@ -322,6 +329,7 @@ static uint32_t reset(uint32_t *p)
     default_state();
     bind(&state.target, back_buffer); bind(&state.depth, auto_depth);
     full_viewport();
+    picture_size_now(p[0], p[1]);
     return 0;
 }
 
