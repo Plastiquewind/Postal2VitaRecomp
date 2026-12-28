@@ -58,7 +58,12 @@ The video menu offers 960x544, 840x476 and 720x408 (`picture_size.c`), all in th
 game's script leaves out everything under 1024x600, so the list was empty before `blocks.c` changed that limit to 640x400. "Restore
 Defaults" there set 1280x720, now 960x544. Menus themselves stay at 1060x600. A new size shows when the menu is left. Answering "No" to the
 question after "Apply" does not take a size back: the game does that only for sizes that are not below the menu's.
-Tried on the PC, not on the Vita; whether the smaller sizes are faster there was not measured.
+Tried on the Vita on 28 December: the list, 840x476 through the menu, and that the next start has it. After any change of size the game reads its
+textures again; the first picture after leaving the menu had none yet, one taken seconds later was right.
+
+The smaller sizes are not faster in what was measured (`suburbs-3`, standing, measuring build, sizes in turns, 10 s each from the log, the first ones
+after the start and after a move left out): 59 to 61 ms a frame at 960x544, 61 at 840x476 and 60 to 65 at 720x408 in one view; 51 to 52 at all three in another. Fights, fire
+and rain were not measured.
 
 The game saves the size of its picture when it ends, in the menu that of the menu, and starts with it. `picture_size.c` keeps the last
 size chosen for play in `save/picture.txt` and puts it back at each start.
