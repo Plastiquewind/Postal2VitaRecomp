@@ -21,10 +21,10 @@ import runtime_header
 
 GAME = os.environ.get("POSTAL2_GAME", "C:/Program Files (x86)/Steam/steamapps/common/POSTAL2Complete")
 OUT, RUN = d.ROOT / "build/boot", d.ROOT / "build/run"
-HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "picture_size", "shaders", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis",
+HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "picture_size", "shaders", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis",
         "boot", "platform_linux")
 
-# Functions of the game that vita/host/fast_load.c, fast_view.c, fast_collect.c and shared_keys.c stand in front of.
+# Functions of the game that vita/host/fast_load.c, fast_view.c, fast_collect.c, fast_light.c, fast_ground.c and shared_keys.c stand in front of.
 LIBC = Path("C:/vitasdk/arm-vita-eabi/lib/libc.a")
 WRAPPED = ("sub_9802A540", "sub_9805BAF0", "sub_98965620", "sub_98029D80", "sub_9806C8F0", "sub_984A1660", "sub_984705D0", "sub_98474500", "sub_984413C0",
            "sub_980201A0", "sub_98023C80", "sub_98B73510", "sub_98B735F0", "sub_9845BD30", "sub_98B84580", "sub_98B856A0", "sub_98B74B70",
@@ -32,7 +32,7 @@ WRAPPED = ("sub_9802A540", "sub_9805BAF0", "sub_98965620", "sub_98029D80", "sub_
            "sub_98B82F00", "sub_98B82730", "sub_98B85060", "sub_98B83390",
            "sub_983FB7A0", "sub_983FB9C0", "sub_983C8BB0", "sub_98459420", "sub_983FD680", "sub_983A7FB0", "sub_983A88C0", "sub_983A65D0",
            "sub_983A6E80", "sub_984B71B0", "sub_984026B0", "sub_9842AA10", "sub_98AF6050", "sub_98AF2D40", "sub_98406250",
-           "sub_9806D030", "sub_984921F0", "sub_984AE370", "sub_984AE4F0", "sub_98470420", "sub_984703E0", "sub_9835E580", "sub_9835D060")
+           "sub_9806D030", "sub_984921F0", "sub_984AE370", "sub_984AE4F0", "sub_98470420", "sub_984703E0", "sub_9835E580", "sub_9835D060", "sub_9846DAB0", "sub_984E9AC0", "sub_984DC230")
 
 
 def quiet(command, **more):

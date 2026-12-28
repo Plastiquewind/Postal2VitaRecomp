@@ -148,6 +148,31 @@ From the menu the save took 38.1 s in run 73 and 48.6 s the old way in run 72, o
 way when a save loads, as only 4 to 6 MB are left for blocks beside the save. On the PC, `P2_VERIFY=1` with `--draw` compared 200,000 blocks and
 100,000 parts of saves with the files, none wrong; without `--draw` the PC test shows no pictures and reads nothing ahead for levels.
 
+**The first picture** took 5 to 16 s after a load. Its cause is the engine's own `UsePrecaching=True`: it draws the whole level once, 23,000 draws, so that
+nothing has to be prepared later. With the setting off (run 76) the first picture came after 1.1 s in the save, 0.7 s in `Hospital` and 0.5 s in
+`library1`, but walking and turning then stopped for up to 0.4 s in the save, and 4.1 s and 1.4 s in `library1`. So it stays on, and the two largest
+calculations in it are done faster:
+
+- **The light on the vertices** (`fast_light.c`), 9.7 s in `library1`. For each light the original brought every vertex of a thing into the world again,
+  2.66 million times for 55,000 vertices, though the lights reach 13 % of them. Now each vertex is brought there once, and only the reached ones are lit.
+- **The ground** (`fast_ground.c`), 4 s in each level of the town: textures with the weights of its layers, vertices, normals and triangles. The original
+  asks for each pixel, height and index through functions of its own. The loops now read the memory directly.
+
+| Run 80, one start, eight loads, old and new taking turns | Before | Now |
+| --- | --- | --- |
+| `library1`, first picture | 15.6 and 15.4 s | 2.7 and 2.5 s |
+| - its things, mostly the light | 10.0 and 10.0 s | 0.7 and 0.6 s |
+| - its ground | 4.2 and 4.1 s | 0.6 and 0.5 s |
+| The save (`suburbs-3`), first picture | 6.5 and 5.8 s | 2.2 and 2.2 s |
+| - its ground | 4.2 and 4.2 s | 0.7 and 0.6 s |
+
+The sums and their order are the original's. The check build on the PC let the original do the same work in 51 levels and compared each byte: ground in 42
+of them and lights in 27, none wrong, among them 1 million vertices with light, 2 million vertices of the ground and 36 million pixels. With errors put
+in on purpose it reported them. After that, two kinds of light and the passes that blend by alpha maps, which no level showed, were given back to the
+original, and 12 levels and a change of level were compared again. Pictures of `library1` and `suburbs-1` differ from the original's only in the clouds, the
+text on the screen and a turning item, as two runs of one version do. Not checked: the night and multiplayer versions of the levels, and light in the levels that did not
+get to their first picture within the test's 110 s.
+
 ## The splash picture
 
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It
