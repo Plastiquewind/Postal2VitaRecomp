@@ -114,6 +114,21 @@ end. The save stayed the same byte for byte while it was loaded, and so did the 
 again twice in one run (run 66). A crash in the moment between the renaming and the new save's move was not tried: the old save is then
 `System/LoadMe_0.usa`.
 
+**The garbage collection marks faster** (`fast_collect.c`). It finds what is still in use by showing every object to an archive that only does
+something with pointers to objects and with names, but it was shown every number, text, vertex and animation key too. Now a list for each class has
+the variables that matter, a pointer to what is marked already is not followed again, and seven kinds of plain lists are left out. This is the same
+for each collection, so also for changes of level. Script code is still gone through by the original.
+
+| Run 68, one start, the save loaded four times, taking turns | Before | Now |
+| --- | --- | --- |
+| Marking | 7.1 and 7.1 s | 2.1 and 2.1 s |
+| The whole collection from the menu / from a level | - / 8.6 and 8.6 s | 2.6 s / 3.6 s |
+| From the command to normal frames, from the menu / from a level | - / 56.2 and 56.3 s | 49.0 s / 52.6 s |
+
+The save is another one than in run 65, so the times from the menu cannot be compared with those above. The collection from the menu took 8.1 s there.
+On the PC the check build let the original mark everything again after each collection: in 13 collections, with four levels, the menu and a loaded save, the
+flags of all objects and names were the same, and so was the number of pointers. With an error put in on purpose it reported 37 differences.
+
 ## The splash picture
 
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It

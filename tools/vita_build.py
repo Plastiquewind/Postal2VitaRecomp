@@ -30,7 +30,7 @@ TARGET = ["--target=armv7a-none-eabihf", "-mcpu=cortex-a9", "-mfpu=neon", "-mflo
           "-fno-pie", "-femulated-tls", "-D__vita__=1", f"--sysroot={SYSROOT.as_posix()}", "-ffunction-sections", "-fdata-sections",
           "-fno-unwind-tables"]
 HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input",
-        "allocator", "shared_keys", "level_change", "blocks", "fast_load", "fast_save", "fast_settings", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis", "splash", "pad_vita", "sampler_vita", "d3d8", "picture_size", "boot", "platform_vita", "gxm", "shaders", "vita_main")
+        "allocator", "shared_keys", "level_change", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "far_ticks", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "near_actors", "draw_states", "draw_calls", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis", "splash", "pad_vita", "sampler_vita", "d3d8", "picture_size", "boot", "platform_vita", "gxm", "shaders", "vita_main")
 STUBS = ("SceGxm", "SceAudio", "SceDisplay", "SceCtrl", "SceTouch", "SceSysmodule", "ScePower", "SceRtc", "SceLibKernel", "SceKernelThreadMgr", "SceSysmem",
          "SceProcessmgr", "SceKernelModulemgr", "SceIofilemgr", "SceNet", "SceNetCtl", "SceAppMgr")
 

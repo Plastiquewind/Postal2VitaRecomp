@@ -87,6 +87,7 @@ void __wrap_sub_98029D80(void)
 void __wrap_sub_9806C8F0(void)
 {
     uint32_t archive = ARG(0), reader = 0;
+    if (!MEM32(archive + IS_SAVING) && !MEM32(archive + IS_LOADING) && MEM32(MEM32(archive) + 4) == NOTHING_SERIALIZE) { g_eax = archive; g_esp += 4; return; }
     if (MEM32(archive + IS_SAVING) && !MEM32(archive + IS_LOADING) && save_index(archive, ARG(1))) { g_eax = archive; g_esp += 4; return; }
     if (MEM32(archive + IS_LOADING) && !MEM32(archive + IS_SAVING) && MEM32(MEM32(archive) + 4) == LOADER_SERIALIZE) reader = MEM32(archive + LOADER_FILE);
     if (!reader || MEM32(MEM32(reader) + 4) != READER_SERIALIZE) { __real_sub_9806C8F0(); return; }
