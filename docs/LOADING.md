@@ -173,6 +173,28 @@ original, and 12 levels and a change of level were compared again. Pictures of `
 text on the screen and a turning item, as two runs of one version do. Not checked: the night and multiplayer versions of the levels, and light in the levels that did not
 get to their first picture within the test's 110 s.
 
+**The scripts** took 9.9 s of the load of `library1` and 17.7 s of `suburbs-1`, 80 % of it in two things (found in run 83 with a timer for each script function; the times are from run 84):
+
+- **The lines that people say.** Each kind of voice adds 500 to 2,000 sounds to lists, one call of a script for each. The list is an "out" parameter,
+  so the script engine copied it with all its texts into the function and back out for each sound.
+- **How people look.** For each person the scripts take the names of all skins and heads apart that it could have, and put together texts for a log
+  that is switched off.
+
+`fast_scripts.c` does the three functions `P2Dialog.AddTo`, `ParseSkin` and `ChameleonPlus.dlog` in place of the script engine. The sound is put at the
+end of the list itself, and the texts for the log are left out from the second time on. Another version of the scripts goes the original way.
+
+| Run 84, one start, six loads, old and new taking turns | Before | Now |
+| --- | --- | --- |
+| `library1`, `LoadMap` | 28.4 and 29.0 s | 21.0 and 21.5 s |
+| - its scripts | 9.9 and 10.0 s | 3.3 and 3.3 s |
+| `suburbs-1`, `LoadMap` (once each) | 41.9 s | 32.4 s |
+| - its scripts | 17.7 s | 7.8 s |
+
+`LoadMap` is not the whole wait: the first pictures come some seconds later. The check build on the PC let the original do the same work in 11 levels and
+in two runs with two changes of level each, and compared the lists, what was read from the names and where the script goes on: none wrong. With errors
+put in on purpose it reported them. No script of the game gives times for bleeps, so that part of `AddTo` was never run. Not checked: the other levels,
+and loads with the filter for foul language on. What is left of the scripts is spread over hundreds of functions, the largest with 0.2 s in `library1`.
+
 ## The splash picture
 
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It
