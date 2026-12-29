@@ -99,6 +99,23 @@ void __wrap_sub_98AF2D40(void)
     g_esp += 12;
 }
 
+/* UALAudioSubsystem::Update(viewport), once a drawing: places and loudness of up to 64 voices, 5 to 8 ms on the Vita. What starts or stops a sound does
+ * it at once, by other ways. So it is enough to do this in every third frame, and at least ten times a second. */
+#define EVERY_FRAMES 3u
+#define AT_LEAST 100000u                    /* microseconds */
+int sound_updates_always;                   /* the trial in phases.c */
+void __real_sub_98AF7B70(void);
+void __wrap_sub_98AF7B70(void);
+void __wrap_sub_98AF7B70(void)
+{
+    static uint64_t last;
+    static uint32_t left_out, in_level, viewport;
+    const uint64_t now = host_ticks_us();
+    if (!sound_updates_always && in_level == host_level_loads && viewport == ARG(0) && ++left_out < EVERY_FRAMES && now - last < AT_LEAST) { g_esp += 8; return; }
+    last = now; left_out = 0; in_level = host_level_loads; viewport = ARG(0);
+    __real_sub_98AF7B70();
+}
+
 /* Whether the way from a sound to the listener is free (ULevel::IsAudibleAt: the sound's place, the listener's, actor, kind). The game asks for each voice and
  * each sound of a place in every frame, and each answer takes two line checks through the level. An answer is good for a fifth of a second or a
  * little more, not all for the same time, so that they do not end together, or until one of the two has moved two metres. */

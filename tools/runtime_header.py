@@ -60,6 +60,13 @@ CHANGES = (
     ("#define g_eax (recomp_cpu()->r_eax)\n",
      "static inline void recomp_cpu_set(recomp_cpu_t *cpu) { __asm__ volatile(\"mcr p15, 0, %0, c13, c0, 2\" :: \"r\"(cpu) : \"memory\"); }\n"
      "#define g_eax (recomp_cpu()->r_eax)\n"),
+    # Pushing and popping move the whole x87 stack, 16 values of 8 bytes. A function that gives a number finds it empty, and then there is nothing to move.
+    ("static inline void fp_push_impl(double* st, int* top, double val) {\n",
+     "static inline __attribute__((always_inline)) void fp_push_impl(double* st, int* top, double val) {\n"
+     "    if (__builtin_expect(*top == 0, 1)) { st[0] = val; g_st_i64[0] = 0; *top = 1; return; }\n"),
+    ("static inline double fp_pop_impl(double* st, int* top) {\n    double val = st[0];\n",
+     "static inline __attribute__((always_inline)) double fp_pop_impl(double* st, int* top) {\n    double val = st[0];\n"
+     "    if (__builtin_expect(*top == 1, 1)) { *top = 0; return val; }\n"),
     # An entry within one cache line.
     ("    recomp_func_t fn;\n} recomp_icache_t;\n", "    recomp_func_t fn;\n} __attribute__((aligned(16))) recomp_icache_t;\n"),
     # A place that calls through a pointer, in the functions that tune.py chooses (RECOMP_RESOLVE_SITE), remembers what it called last, as the place of an entry in recomp_calls (cpu.c). An

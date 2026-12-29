@@ -22,7 +22,7 @@ if __name__ == "__main__":
     x86, arm = (d.execute(f"{name}.{p}", name, [address], 16, x87, dump) for p, dump in zip(("x86", "arm"), dumps))
     shown = 0
     for key in [k for k in x86 if k in arm]:
-        difference = d.compare(x86[key], arm[key])
+        difference = d.compare(x86[key], arm[key], True)
         if difference and not difference.startswith("skipped") and shown < 3:
             shown += 1
             print(key[1], difference, "\n  x86", *x86[key], "\n  arm", *arm[key])

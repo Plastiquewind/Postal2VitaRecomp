@@ -599,6 +599,51 @@ Checked on the PC in fights in `suburbs-3`, `EastMall`, `parade` and `Industry`:
 **The game's thread tied to the first processor (run 48)** brought more than the parts above: at the start of `suburbs-3`, without sound, 36 to 38 ms a frame instead of 48 to 51. Before, the system put
 the game on the renderer's processor at times. The times in this file from before run 48 are without this and without sound. `SOUND.md` has the table.
 
+## Fewer looks at memory, and numbers in registers (runs 87 to 93, 29 December)
+
+Measured first: a value takes 9 ns from the first cache, 49 from the second, 285 from main memory (a chain of pointers, 444 MHz). Memory aligned to 64 KB or 1 MB, or contiguous, is no faster. So most of
+what helps is to touch fewer objects; faster arithmetic gives little.
+
+- **SSE registers in C variables** (`tools/xmm_locals.py`, called by `tools/tune.py`). They lay in the machine's memory: each `movss` was three stores there and a load. 2,747 functions now have variables of
+  their own. Only 38 functions read such a register that another one set, and 27 give one back; that is worked out for the whole program.
+- **x87 stack** (`tools/runtime_header.py`): a function that gives a number moved all 16 values of the stack. With an empty stack nothing is moved.
+- **The interpreter of scripts by hand** (`vita/host/fast_interpreter.c`): 75 operations as C functions that call each other. All else goes through the original. `-ownscripts` turns it off.
+- **Objects by room** (`scene_objects.c`): three quarters of the 4,200 objects never move. They are sorted into the rooms of the level once, and looked at only when their room is in view.
+- **The lights of an object** and two tests whether something is in view, by hand (`scene_walk.c`).
+- **Sound positions** in every third frame, at least ten times a second (`sound_actors.c`).
+- **Updates of people and what they carry** (`far_ticks.c`): out of sight every second frame from 10 m on (was: from 30 m), in sight every second frame from 25 m on.
+
+Old and new in turns within one scene (`tools/vita_trial.py NAME 6 7 8 9`, 60 frames each a round, three places in town), ms a frame:
+
+| | gained |
+|---|---|
+| sound positions (6) | 1.9 to 3.6 |
+| updates of people (7) | 0.9 to 3.3 |
+| scripts (8) | 3.6 to 5.5 |
+| objects by room (9) | 2.8 to 3.7 |
+
+The changes to the translated code cannot take turns within one run. Whole runs, timed build, `tools/vita_busy.py` for run 87 and a similar walk for run 92; people walk at random, so the rows are only roughly the same scene:
+
+| ms a frame | before (run 87) | now |
+|---|---|---|
+| start of the level | 50 to 55 | 39 to 45 |
+| street, quiet, looking north | 71 to 76 | 51 to 54 |
+| street, shooting | 78 to 105 | 73 to 80 |
+
+The installed build (run 93), means of 10 s: standing at the start 36 and 39 ms (run 48, with sound: 45 to 49), turning 45 and 47 (53 to 61). Then some eleven minutes of walking, turning, jumping and single shots, muted: 31 to 70 ms,
+no fault.
+
+30 frames a second (33 ms) are not reached.
+
+Tried without a gain, and taken out again: a thread that fetches the objects into the shared cache ahead of the game (0 to 0.4 ms), and drawing the texts over the picture from a record in every other frame (0 ms, scripts are
+cheap enough now). Fog that ends at 35 m instead of 60 gains 2 to 3 ms and looks much worse, so it stays.
+
+Checked: `difftest.py` had not linked since the first hooks in Core.dll; it runs again. Of 9,500 functions four differ that did not before: two in the unused upper half of a register, two in which of two NaNs is kept. On the PC
+(`scene_check.py`) in seven levels (not each check in each): up to 3.4 million script expressions a level, all rooms' lists, lights and view tests against the original, 0 wrong. That check compares expressions that only read; calls and assignments are covered only by
+the game running. Changes to what is updated how often (sound, people) are differences to the original by intent.
+
+`-silent` in `args.txt` mutes the console while all sound is still worked out. The measuring tools set it.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

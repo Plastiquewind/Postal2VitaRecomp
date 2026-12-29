@@ -81,7 +81,7 @@ def main():
         subprocess.run([sys.executable, d.ROOT / "tools/vita_remote.py", "update"], check=True)
     if args.ini:
         store("save/System/Postal2.ini", open(args.ini, "rb").read())
-    store("args.txt", args.start.encode())
+    store("args.txt", (args.start + " -silent").encode())
     f = r.connect(v.IP)                     # or the last run's log would say that the level runs
     try:
         f.delete(r.path(DATA + "log.txt"))

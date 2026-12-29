@@ -5,11 +5,21 @@
  * tools/tune.py puts a call to scene_objects() at the head of that loop (9847767A). It does the same for one object after
  * the other, with the memory of the next ones fetched ahead, and returns at the first object that needs anything rare: the
  * translated code does that one and comes back. All is decided before anything is written.
+ *
+ * Three quarters of the objects never move (bStatic). Each look at one of them in main memory takes 0.3 us, and most are in no room in view. So they are
+ * sorted into the rooms (the parts of the level) once, passed over here, and put on a room's list when scene_walk.c comes to that room (scene_fixed_room),
+ * in the same order as the original would. If the original's walk is used, all rooms get theirs before it (scene_fixed_all).
+ *
  * With SCENE_OBJECTS_CHECK the translated code does everything again, and the lists are compared byte by byte. */
 #include "shim.h"
 #include "objects.h"
 
+#ifdef P2_SCENE_CHECK_BUILD
+#define SCENE_OBJECTS_CHECK
+#endif
+
 void scene_objects(void);
+int scene_objects_as_before;                /* the trial in phases.c */
 
 #define FILTER 0x9822B870u                  /* FLevelSceneNode's method 0x24 */
 #define SKELETAL_MESH 0x98854E58u           /* the class */
@@ -96,6 +106,141 @@ static inline int decide(uint32_t actor, int with_lights)
 
 #define FETCH(address) __builtin_prefetch(GPTR(address))
 
+/* ---------------------------------------------------- the objects that never move, by room */
+#define OBJECTS 16384u
+#define ROOMS 16384u
+#define PLACES 65536u
+static uint32_t fixed[OBJECTS];             /* by the number of an object: itself if it is sorted into rooms, else 0 */
+static uint32_t first[ROOMS + 1];           /* where a room's begin in: */
+static uint16_t in_rooms[PLACES];           /* numbers of objects, for each room from the highest on */
+static struct { uint32_t scene, yes; } wanted[OBJECTS];
+static uint32_t scenes, sorted_at, loads, of_level, of_rooms;
+static int passed_over;                     /* in this scene the fixed ones are not on the lists yet */
+
+static int is_fixed(uint32_t actor)
+{
+    const uint32_t rooms = MEM32(actor + 0xB0);
+    return (MEM32(actor + 0x28) & 1) && !(MEM32(actor + 0x1DC) & 4) && !MEM8(actor + 0x1C9) && !MEM32(actor + 0x9C) && rooms && rooms <= 4096;
+}
+/* 0 if they do not fit, and none is passed over then. */
+static int sort(uint32_t level, uint32_t rooms)
+{
+    const uint32_t objects = MEM32(level + 0x2C), count = MEM32(level + 0x30);
+    uint32_t all = 0;
+    loads = host_level_loads; of_level = level; of_rooms = rooms; sorted_at = scenes;
+    memset(fixed, 0, sizeof fixed);
+    memset(first, 0, sizeof first);
+    if (count > OBJECTS || rooms >= ROOMS) return 0;
+    for (uint32_t i = 2; i < count; ++i) {
+        const uint32_t actor = MEM32(objects + 4 * i);
+        if (!actor || !is_fixed(actor)) continue;
+        const uint32_t in = MEM32(actor + 0xB0), list = MEM32(actor + 0xAC);
+        uint32_t k = 0;
+        while (k < in && MEM32(list + 4 * k) < rooms) ++k;
+        if (k < in || all + in > PLACES) continue;
+        all += in;
+        fixed[i] = actor;
+        for (k = 0; k < in; ++k) ++first[MEM32(list + 4 * k)];
+    }
+    for (uint32_t r = 0, sum = 0; r <= rooms; ++r) { sum += first[r]; first[r] = sum; }       /* the ends, which the next loop counts back */
+    for (uint32_t i = 2; i < count; ++i) if (fixed[i]) {
+        const uint32_t in = MEM32(fixed[i] + 0xB0), list = MEM32(fixed[i] + 0xAC);
+        for (uint32_t k = 0; k < in; ++k) in_rooms[--first[MEM32(list + 4 * k)]] = (uint16_t)i;
+    }
+    return 1;
+}
+/* Anew after a level load, soon after it once more, and now and then. */
+static int is_sorted(uint32_t level, uint32_t rooms)
+{
+    static int fits;
+    static uint32_t times;
+    if (loads != host_level_loads || of_level != level || of_rooms != rooms) times = 0;
+    else if (scenes - sorted_at < (times < 3 ? 50u : 1500u)) return fits;
+    ++times;
+    return fits = sort(level, rooms);
+}
+/* What the original asks before it hangs an object up, once in a scene */
+static int is_wanted(uint32_t scene, uint32_t index)
+{
+    if (wanted[index].scene == scenes) return (int)wanted[index].yes;
+    const uint32_t actor = fixed[index];
+    int answer = decide(actor, 0);
+    if (answer == ASK) { g_ecx = scene; answer = guest_call(MEM32(MEM32(scene) + 0x24), 1, &actor, 1) ? TO_NODES : SKIP; }
+    wanted[index].scene = scenes;
+    wanted[index].yes = answer != SKIP;
+    if (answer == SKIP) return 0;
+    const uint32_t drawn = MEM32(actor + 0xD4);
+    if (drawn) MEM32(drawn + 0x78) = 0;
+    return 1;
+}
+static uint32_t item_new(void)
+{
+    const uint32_t at = (MEM32(MEMORY) + 7) & ~7u;
+    if (at + 8 <= MEM32(MEMORY + 4)) { MEM32(MEMORY) = at + 8; return at; }
+    g_ecx = MEMORY;
+    return guest_call(MEM32(0x9886B388u), 2, (uint32_t[]){8, 8}, 1);     /* FMemStack::PushBytes, which gets more memory */
+}
+/* The room's fixed objects go between the others on its list, the highest number first. */
+static void put_fixed(uint32_t scene, uint32_t lists, uint32_t room)
+{
+    uint32_t before = lists + 4 * room;
+    for (uint32_t i = first[room]; i < first[room + 1]; ++i) {
+        const uint32_t index = in_rooms[i];
+        if (i + 6 < first[room + 1] && fixed[in_rooms[i + 6]] && wanted[in_rooms[i + 6]].scene != scenes) {
+            const uint32_t next = fixed[in_rooms[i + 6]];
+            __builtin_prefetch(GPTR(next + 0x28)); __builtin_prefetch(GPTR(next + 0x9C)); __builtin_prefetch(GPTR(next + 0xB0)); __builtin_prefetch(GPTR(next + 0xD4));
+            __builtin_prefetch(GPTR(next + 0x1A4)); __builtin_prefetch(GPTR(next + 0x1DC));
+        }
+        if (!fixed[index] || !is_wanted(scene, index)) continue;
+        while (MEM32(before) && MEM32(MEM32(before)) > index) before = MEM32(before) + 4;
+        const uint32_t item = item_new();
+        MEM32(item) = index;
+        MEM32(item + 4) = MEM32(before);
+        MEM32(before) = item;
+        before = item + 4;
+    }
+}
+void scene_fixed_room(uint32_t scene, uint32_t lists, uint32_t room);
+void scene_fixed_room(uint32_t scene, uint32_t lists, uint32_t room)
+{
+    static uint32_t done[ROOMS];
+    if (!passed_over || room >= of_rooms || done[room] == scenes) return;
+    done[room] = scenes;
+    put_fixed(scene, lists, room);
+}
+void scene_fixed_all(uint32_t scene, uint32_t lists);
+void scene_fixed_all(uint32_t scene, uint32_t lists)
+{
+    if (!passed_over) return;
+    for (uint32_t r = 0; r < of_rooms; ++r) scene_fixed_room(scene, lists, r);
+    passed_over = 0;
+}
+#ifdef SCENE_OBJECTS_CHECK
+/* The original has filled all lists. The fixed objects are taken off each one and put back. */
+void scene_fixed_check(uint32_t scene, uint32_t level, uint32_t lists, uint32_t rooms);
+void scene_fixed_check(uint32_t scene, uint32_t level, uint32_t lists, uint32_t rooms)
+{
+    static uint32_t runs, wrong, put, seen[OBJECTS];
+    if (!is_sorted(level, rooms) || !now.zone) return;
+    const uint32_t top = MEM32(MEMORY);
+    for (uint32_t r = 0; r < rooms; ++r) {
+        const uint32_t head = MEM32(lists + 4 * r);
+        uint32_t count = 0, at = lists + 4 * r;
+        for (uint32_t i = head; i && count < OBJECTS; i = MEM32(i + 4)) seen[count++] = MEM32(i);
+        /* a list of its own with the others only */
+        for (uint32_t i = 0; i < count; ++i) if (!fixed[seen[i]]) { const uint32_t item = item_new(); MEM32(item) = seen[i]; MEM32(item + 4) = 0; MEM32(at) = item; at = item + 4; }
+        MEM32(at) = 0;
+        put_fixed(scene, lists, r);
+        uint32_t k = 0, i = MEM32(lists + 4 * r);
+        for (; i && k < count && MEM32(i) == seen[k]; i = MEM32(i + 4)) { ++k; put += fixed[MEM32(i)] != 0; }
+        if ((i || k != count) && ++wrong < 10) host_log("CHECK fixed objects: room %u differs at %u of %u: %u, not %u\n", (unsigned)r, (unsigned)k, (unsigned)count, (unsigned)(i ? MEM32(i) : 0), (unsigned)(k < count ? seen[k] : 0));
+        MEM32(lists + 4 * r) = head;
+        if (MEM32(MEMORY) - top < 65536) MEM32(MEMORY) = top;
+    }
+    if (++runs % 100 == 0) host_log("CHECK fixed objects: %u scenes, %u put on lists, %u rooms wrong\n", (unsigned)runs, (unsigned)put, (unsigned)wrong);
+}
+#endif
+
 /* Does objects from index on, and returns the first one that it did not do. */
 static uint32_t hang(uint32_t ebp, uint32_t index)
 {
@@ -107,11 +252,23 @@ static uint32_t hang(uint32_t ebp, uint32_t index)
     for (; index < count; ++index) {
         if (index + 9 < count) {
             uint32_t next = objects[index + 9];
-            if (next) { FETCH(next + 0x28); FETCH(next + 0x1DC); }
+            if (next && !(passed_over && fixed[index + 9])) { FETCH(next + 0x28); FETCH(next + 0x1DC); }
             next = objects[index + 5];
-            if (next && !(MEM32(next + 0x28) & 2)) { FETCH(next + 0x9C); FETCH(next + 0xB0); FETCH(next + 0xD4); FETCH(next + 0x1A4); }
+            if (next && !(passed_over && fixed[index + 5]) && !(MEM32(next + 0x28) & 2)) { FETCH(next + 0x9C); FETCH(next + 0xB0); FETCH(next + 0xD4); FETCH(next + 0x1A4); }
+        }
+        if (index + 2 < count) {            /* what the last lines of an object lead to */
+            const uint32_t next = objects[index + 2];
+            if (next && !(passed_over && fixed[index + 2]) && !(MEM32(next + 0x28) & 2)) {
+                const uint32_t drawn = MEM32(next + 0xD4);
+                if (drawn) FETCH(drawn + 0x78);
+                FETCH(MEM32(next + 0xAC));
+            }
         }
         const uint32_t actor = objects[index];
+        if (passed_over && fixed[index]) {
+            if (fixed[index] == actor) { sprites[index] = 0; continue; }
+            fixed[index] = 0;               /* it is gone, and another one may have its number */
+        }
         if (actor) {
             const int answer = decide(actor, with_lights);
             if (answer == ASK) break;
@@ -188,7 +345,14 @@ void scene_objects(void)
     static int usable;
     const uint32_t ebp = g_ebp;
     uint32_t index = g_ecx;
-    if (index == 2) usable = look(SCENE);
+    if (index == 2) {
+        ++scenes;
+        usable = look(SCENE);
+        passed_over = 0;
+#ifndef SCENE_OBJECTS_CHECK
+        if (usable && now.zone && !scene_objects_as_before) passed_over = is_sorted(LEVEL, MEM32(V(0xF8C) + 0xC4));
+#endif
+    }
 #ifdef SCENE_OBJECTS_CHECK
     if (index != 2 && done.to > done.from && index == done.to) compare(ebp);
     if (usable && (index == 2 || index > done.to || done.to == done.from || index == done.to)) predict(ebp, index);

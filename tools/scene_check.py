@@ -4,5 +4,8 @@ import sys
 sys.path.insert(0, 'tools')
 import boot
 if __name__ == '__main__':
+    boot.WRAPPED = (*boot.WRAPPED, 'sub_9845EE60')       # scene_walk.c looks at what the original draws an object with
+    usual = boot.WRAPPED[:-1]
     boot.build(target=boot.OUT / 'boot_check', host_options=("-DP2_SCENE_CHECK_BUILD", "-DLINE_CHECK_CHECK"))
+    boot.WRAPPED = usual
     boot.build()

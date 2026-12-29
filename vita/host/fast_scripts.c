@@ -22,6 +22,7 @@
 
 void __real_sub_98056310(void);
 void __wrap_sub_98056310(void);
+int fast_call(uint32_t self, uint32_t frame, uint32_t out, uint32_t function);     /* fast_interpreter.c */
 
 #define OPERATIONS 0x98138C98u              /* GNatives: what does each operation of a script */
 #define VALUE_AT 0x980F34BCu                /* GPropAddr: where the variable lies that was read last */
@@ -296,6 +297,6 @@ void __wrap_sub_98056310(void)
         if (!known) { __real_sub_98056310(); learn(code, CODE(frame) - code); return; }
         CODE(frame) = code + place[i].length;
 #endif
-    } else { __real_sub_98056310(); return; }
+    } else if (!fast_call(object, frame, result, function)) { __real_sub_98056310(); return; }
     g_esp += 16;
 }

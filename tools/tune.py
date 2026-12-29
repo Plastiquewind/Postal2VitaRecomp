@@ -6,6 +6,7 @@
 - the smallest functions of Core.dll written out where they are called (SMALL, small_calls.h), and its others called directly,
 - copies of memory at once (COPY_AT_ONCE),
 - a memory of the last target at each call through a pointer, in the functions that run (CALLED, remember),
+- the SSE registers in C variables instead of memory (xmm_locals.py),
 - no readings of the clock for statistics in the renderer and in often called functions (without_clock).
 
 Both need an analysis of the whole program, made here when it is missing (some minutes) and kept in build/proot/build. The
@@ -23,6 +24,8 @@ import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+
+import xmm_locals
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = Path(os.environ.get("X86_RECOMP_LIFTER", "C:/AndroidPorts/x86-recomp-lifter"))
@@ -53,7 +56,7 @@ def shape():
 def replaced():
     """Functions of the game that the host replaces or gets in front of: calls to them keep passing everything."""
     import boot
-    names = set(boot.WRAPPED)
+    names = {*boot.WRAPPED, "sub_9845EE60"}     # the last one only in the checking build (scene_check.py)
     for source in (ROOT / "vita/host").glob("*.c"):
         names |= {f"sub_{int(a, 16):08X}" for a in re.findall(r"host_replace\(0x([0-9A-Fa-f]{8})", source.read_text(encoding="utf-8"))}
     return names
@@ -196,11 +199,14 @@ def start(full, slots):
     state = protocol_transform.Protocol(CALLS, full=full), x87_locals.Plan(X87), slots
 
 
+STAGE = ROOT / "build/tuned_stage"           # everything but the SSE registers
+
+
 def one(job):
     import protocol_transform
     import x87_locals
     module, name = job
-    source, target = ROOT / "generated" / module / name, OUT / module / name
+    source, target = ROOT / "generated" / module / name, STAGE / module / name
     calls, plan, slots = state
     plan.stats.clear()
     text = x87_locals.apply_x87(protocol_transform.apply_protocol(source.read_bytes(), calls, module), plan)
@@ -210,9 +216,33 @@ def one(job):
             text = text.replace(label, label + b" { void " + function + b"(void); RECOMP_PUBLISH(0xFFu); " + function + b"(); RECOMP_RELOAD(0xFFu); }")
     text = write_out(elements(text) if module == "alaudio" else text, slots[module])
     text = remember(without_clock(text, module))
+    target.write_bytes(text)
+    return dict(plan.stats), xmm_locals.outline(text, module)
+
+
+def math_slots():
+    """Where tables of imports hold a function of the C library that takes its numbers in SSE registers, and which: bits as in xmm_locals.py."""
+    import pefile
+    slots = {}
+    for m in modules():
+        pe = pefile.PE(str(ROOT / "generated/input" / m["file"]), fast_load=True)
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
+        moved = int(m["base"], 0) - pe.OPTIONAL_HEADER.ImageBase
+        for d in getattr(pe, "DIRECTORY_ENTRY_IMPORT", ()):
+            slots.update({i.address + moved: 0x33 if b"pow" in i.name or b"atan2" in i.name else 0x3 for i in d.imports if i.name and b"_libm_sse2_" in i.name})
+    return slots
+
+
+def start_registers(*facts):
+    global registers
+    registers = facts
+
+
+def registers_of(job):
+    text = xmm_locals.rewrite((STAGE / job[0] / job[1]).read_bytes(), *registers)
+    target = OUT / job[0] / job[1]
     if not target.exists() or target.read_bytes() != text:
         target.write_bytes(text)
-    return dict(plan.stats)
 
 
 # The functions with calls through pointers that ran while the counts were recorded (tools/record.py; llvm-profdata show --all-functions). The memory takes
@@ -229,6 +259,7 @@ def remember(text):
 
 def digest(full):
     h = hashlib.sha256(" ".join(sorted(full)).encode() + repr((HOOKS, ELEMENTS, SMALL, SMALL_NUMBERS, sorted(NOT_DIRECT))).encode() + SMALL_TEXT.read_bytes() + b"direct, copies, \r" + CALLED.read_bytes() + RENDERER_CLOCK + b"".join(sorted(CLOCK_STAYS)) + GAME_CLOCK + repr(sorted((m, sorted(a)) for m, a in STATISTICS.items())).encode())
+    h.update((ROOT / "tools/xmm_locals.py").read_bytes())
     for tool in ("call_protocol", "protocol_transform", "x87_locals"):
         h.update((LIFTER / f"tools/{tool}.py").read_bytes())
     for m in modules():
@@ -254,13 +285,29 @@ def ensure():
     jobs, total = [], {}
     for m in modules():
         (OUT / m["name"]).mkdir(parents=True, exist_ok=True)
+        (STAGE / m["name"]).mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "generated" / m["name"] / "functions.h", OUT / m["name"] / "functions.h")
         jobs += [(m["name"], p.name) for p in sorted((ROOT / "generated" / m["name"]).glob("*.c"))]
     with ProcessPoolExecutor(8, initializer=start, initargs=(full, core_calls())) as pool:
-        for counts in pool.map(one, jobs, chunksize=8):
+        outlines = []
+        for counts, found in pool.map(one, jobs, chunksize=8):
+            outlines += found
             for key, n in counts.items():
                 total[key] = total.get(key, 0) + n
     print("x87 in variables:", total, flush=True)
+    same = {}
+    for m in modules():
+        same.update(re.findall(r"^#define sub_([0-9A-F]{8}) sub_([0-9A-F]{8})", (OUT / m["name"] / "functions.h").read_text(encoding="utf-8"), re.M))
+    math = math_slots()
+    program = xmm_locals.Program(outlines, same, math)
+    facts = program.finish()
+    print(f"SSE registers in variables: {len(facts)} functions, values come into {sum(map(bool, program.comes_in.values()))} and go out of "
+          f"{sum(map(bool, program.goes_out.values()))}, read after a call through a pointer in {len(program.pointers)}", flush=True)
+    (OUT / "gives_xmm.json").write_text(json.dumps(sorted(n for n, mask in program.goes_out.items() if mask & 0xF)))       # for difftest.py
+    for name, mask in program.pointers.items():
+        print(f"  {name}: {mask:08X}", flush=True)
+    with ProcessPoolExecutor(8, initializer=start_registers, initargs=(facts, program.comes_in, same, math)) as pool:
+        list(pool.map(registers_of, jobs, chunksize=8))
     stamp.write_text(now)
     return OUT
 

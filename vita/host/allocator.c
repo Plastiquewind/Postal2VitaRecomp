@@ -5,6 +5,8 @@
  * the object another table; blocks from before that stay with the old one. */
 #include "shim.h"
 #include "far_ticks.h"
+void fast_interpreter_install(void);        /* fast_interpreter.c */
+void scene_walk_install(void);              /* scene_walk.c */
 #include "phases.h"
 #include "second_core.h"
 #include "shared_keys.h"
@@ -95,6 +97,8 @@ void host_allocator_install(void)
     installed = 1;
     host_replace(POINTER_HASH, engine_PointerHash_api_entry);
     far_ticks_install();
+    fast_interpreter_install();
+    scene_walk_install();
     stale_links_install();
 #ifndef TOUCH_RECORD
     second_core_install();

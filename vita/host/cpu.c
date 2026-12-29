@@ -32,7 +32,7 @@ static recomp_func_t lifted(uint32_t va)
 }
 
 /* Functions of the game that the host does itself, when they are called through a pointer. */
-#define REPLACED 160
+#define REPLACED 320
 static struct { uint32_t va; recomp_func_t fn; } replaced[REPLACED];
 void host_replace(uint32_t va, recomp_func_t fn)
 {

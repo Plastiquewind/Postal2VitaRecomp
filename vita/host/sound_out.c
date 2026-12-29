@@ -1,6 +1,7 @@
 /* Where the mixed sound goes: the console's speakers, or on the PC a file (P2_SOUND names it) at the pace of a sound card. */
 #include "host.h"
 #include "sound.h"
+#include "shim.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,7 +91,9 @@ int sound_out_start(void)
 {
     port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, SOUND_FRAMES, SOUND_RATE, SCE_AUDIO_OUT_MODE_STEREO);
     if (port < 0) { host_log("sound: no output (%08X)\n", (unsigned)port); return 0; }
-    int volume[2] = {SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB};
+    /* -silent: the same work, but nothing is heard. For measurements, above all at night. */
+    const int loud = guest_command_line && strstr(guest_command_line, "-silent") ? 0 : SCE_AUDIO_VOLUME_0DB;
+    int volume[2] = {loud, loud};
     sceAudioOutSetVolume(port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, volume);
     return sound_thread("sound", play, 1);
 }

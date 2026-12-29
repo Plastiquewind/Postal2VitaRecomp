@@ -9,7 +9,7 @@
  * shows what the clock itself costs. "give Inventory.PistolWeapon" puts a weapon in the player's hand, "do SwitchWeapon 2"
  * is a line for the console; "do ownstrip 1" leaves the strip of weapons to the game (weapon_strip.c).
  * "do trial 1": the new ways, the strip as the game does it, and calls without memory (cpu.c) take turns every 8 frames; the log has the mean frame of each. "do trial 2": the same for scene_walk.c, "do trial 3" for drawn_objects.c,
- * "do trial 4" with sound and without, "do trial 5" with kept answers whether a sound is heard (sound_actors.c) and without. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
+ * "do trial 4" with sound and without, "do trial 5" with kept answers whether a sound is heard (sound_actors.c) and without, "do trial 6" with fewer updates of sound and all, "do trial 7" with fewer updates of people and as before, "do trial 8" with scripts done by hand and as before, "do trial 9" with the list of objects. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
 #include "shim.h"
 #include "objects.h"
 #include "far_ticks.h"
@@ -50,6 +50,8 @@ int phases_go(const char *text)
 #undef __wrap_sub_984B71B0
 #undef __wrap_sub_983A6E80
 #undef __wrap_sub_98406250
+#undef __wrap_sub_98AF7B70
+#undef __wrap_sub_98476FF0
 
 #define FNAME_NEW 0x98002653u                   /* FName::FName(text, how) */
 #define FIND_FUNCTION 0x98001FAFu               /* UObject::FindFunctionChecked(name, global) */
@@ -103,7 +105,7 @@ void phases_give(const char *class)
 }
 
 #ifdef PHASES
-extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always;    /* scene_walk.c, drawn_objects.c, sound.c */
+extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
 /* A line for the game's console, as "SwitchWeapon 2". */
@@ -194,12 +196,22 @@ void phases_install(void) {}
     X(sub_984754F0, "scene: 754F0") \
     X(sub_98479210, "scene: 79210") \
     X(sub_98475C80, "scene: 75C80") \
-    X(sub_98476FF0, "scene: 76FF0") \
     X(sub_98479330, "scene: 79330") \
     X(sub_98417E30, "scene: 17E30") \
     X(sub_984EF8C0, "scene: EF8C0") \
     X(sub_98389380, "scene: 89380") \
-    X(sub_98AF7B70, "sound, update") \
+    X(sub_9839D0E0, "physKarma") \
+    X(sub_9839D830, "physKarmaRagDoll") \
+    X(sub_984487B0, "AActor::physProjectile") \
+    X(sub_9844A6B0, "physTrailer") \
+    X(sub_984450B0, "AActor::physFalling") \
+    X(sub_98445E70, "APawn::physFalling") \
+    X(sub_98446F50, "physFlying") \
+    X(sub_9844BE70, "physicsRotation") \
+    X(sub_9842BAF0, "UpdateParticles") \
+    X(sub_984AB610, "UpdateParticles, sprites") \
+    X(sub_98388650, "AProjector::TickSpecial") \
+    X(sub_9840DE90, "APawn::TickSpecial") \
     X(sub_98AF53F0, "sound, played")
 /* these have a cover of our own already, which vita_build.py renames to own_... */
 #define OWN(X) \
@@ -217,7 +229,9 @@ void phases_install(void) {}
     X(sub_983FB9C0, "MasterProcessTick") \
     X(sub_983FD680, "clean-up of dead actors") \
     X(sub_98459420, "drawn object, made") \
-    X(sub_98406250, "sound, heard or not")
+    X(sub_98406250, "sound, heard or not") \
+    X(sub_98AF7B70, "sound, update") \
+    X(sub_98476FF0, "scene: 76FF0")
 
 #define COUNT_ONE(fn, name) +1
 enum { LISTED = 0 LIST(COUNT_ONE), PARTS = LISTED OWN(COUNT_ONE) };
@@ -406,15 +420,15 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else sound_asks_always = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else scene_objects_as_before = next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
-    else if (going >= 2) host_log("TRIAL new %u us, as in the original %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
+    else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else host_log("TRIAL new %u us, own strip %u, no memory at calls %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]),
              (unsigned)(us[2] / counted[2]), (unsigned)counted[0]);
     number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted);

@@ -1,6 +1,7 @@
 /* The game updates every object of the level in every frame: about a thousand in a town, most of them things in the pockets of
- * people whom nobody sees. Here those that are far from the player and were not drawn lately get their update only every
- * second to fourth frame, with the time of the frames in between added, so clocks and walks keep their pace.
+ * people whom nobody sees. Here those that are over 30 m from the player and were not drawn lately get their update only every
+ * second to fourth frame, with the time of the frames in between added, so clocks and walks keep their pace. Those out of sight from
+ * 10 m on, and those in sight from 25 m on, get it every second frame.
  *
  * An actor's Tick(seconds, kind) is called through a pointer, so host_replace can stand in front of it. The word
  * -everytick on the command line updates everything, and -owntick leaves the loop to the game as well. FAR_TICKS_TIME measures what updates cost, by kind;
@@ -38,6 +39,8 @@ enum { NONE, WALKING };                     /* physics */
 enum { ALL = 2 };                           /* kind of an update: not only the players' */
 
 #define FAR 2400.0f                         /* 30 m */
+#define NEARER 800.0f                       /* 10 m: from here on every second frame when out of sight */
+#define SEEN_FAR 2000.0f                    /* 25 m: from here on every second frame even in sight */
 #define UNSEEN 1.0                          /* seconds */
 #define LONGEST 0.4f                        /* what the game itself gives an update at most */
 #define RAREST 4u                           /* every so many frames at most */
@@ -48,6 +51,8 @@ typedef struct { uint32_t actor, name, frame; float owed; int overdue; } debt;
 #define DEBTS 4096u
 static debt debts[DEBTS];
 
+int far_ticks_as_before;                    /* the trial in phases.c: only what is over 30 m away and out of sight waits */
+static uint32_t period;                     /* of the actor that far_bearer looked at last: its turn comes every so many frames */
 static uint32_t level, frame, self, every, updated, left_out;
 static double now;
 static float eye[3];
@@ -149,12 +154,16 @@ static int unseen(uint32_t actor) { return now - (double)MEMF(actor + DRAWN_AT) 
 static uint32_t far_bearer(uint32_t actor, int kind)
 {
     const uint32_t physics = MEM8(actor + PHYSICS);
-    if (every < 2 || !player || (physics != NONE && !(kind == 1 && physics == WALKING)) || !unseen(actor)) return 0;
+    if (every < 2 || !player || (physics != NONE && !(kind == 1 && physics == WALKING))) return 0;
     const uint32_t who = bearer(actor, kind);
-    if (!who || who == player_pawn || (who != actor && !unseen(who))) return 0;
+    if (!who || who == player_pawn) return 0;
+    const int hidden = unseen(actor) && (who == actor || unseen(who));
+    if (far_ticks_as_before && !hidden) return 0;
     if (MEM8(who + PHYSICS) > WALKING) return 0;                             /* it falls, or something moves it */
     const float x = MEMF(who + PLACE) - eye[0], y = MEMF(who + PLACE + 4) - eye[1], z = MEMF(who + PLACE + 8) - eye[2];
-    return x * x + y * y + z * z > FAR * FAR ? who : 0;
+    const float distance = x * x + y * y + z * z;
+    period = hidden && distance > FAR * FAR ? every : 2;
+    return distance > (far_ticks_as_before ? FAR * FAR : hidden ? NEARER * NEARER : SEEN_FAR * SEEN_FAR) ? who : 0;
 }
 
 /* 0 when this level has no player. */
@@ -189,7 +198,7 @@ static int waits(uint32_t actor, int kind, float *seconds, int *far)
     const int mine = d->actor == actor && d->name == MEM32(actor + 0x20);
     const float whole = *seconds + (mine && frame - d->frame <= 1 ? d->owed : 0);
     *far = who != 0;
-    if (who && !(mine && d->overdue) && (mine || d->frame + 1 < frame) && whole + *seconds <= LONGEST && (frame + ((who * 0x9E3779B1u) >> 24)) % every) {
+    if (who && !(mine && d->overdue) && (mine || d->frame + 1 < frame) && whole + *seconds <= LONGEST && (frame + ((who * 0x9E3779B1u) >> 24)) % period) {
         *d = (debt){actor, MEM32(actor + 0x20), frame, whole, 0};
         mark(actor);
         ++left_out;

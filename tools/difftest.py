@@ -149,6 +149,12 @@ def compile_all(names, jobs):
         list(pool.map(build, sorted(work, key=lambda w: -w[0])))
 
 
+def hooks():
+    """The host's functions that tune.py puts into the translated code. Here they do nothing, so the translated code does all by itself."""
+    import tune
+    return sorted({h.decode() for _, h in tune.HOOKS})
+
+
 def link(name):
     """The module's lifted code as an ARM program, and an x86 program for its original code, in both layouts."""
     cc, host, tests = clang(), ROOT / "vita/host", ROOT / "vita/tests"
@@ -157,14 +163,15 @@ def link(name):
     table = OUT / f"{name}.dispatch.c"
     table.write_text(f'#include "{name}/functions.h"\nconst recomp_dispatch_entry_t recomp_dispatch_table[] = {{\n' +
                      "".join(f"{{0x{a:08X}u, sub_{a:08X}}},\n" for a in entries) +
-                     f"}};\nconst uint32_t recomp_dispatch_count = {len(entries)};\n")
+                     f"}};\nconst uint32_t recomp_dispatch_count = {len(entries)};\n" +
+                     "".join(f"__attribute__((weak)) void {h}(void) {{}}\n" for h in hooks()))
     response = OUT / f"{name}.rsp"
     response.write_text("\n".join(f'"{(OUT / "obj" / name / (c.stem + ".o")).as_posix()}"'
                                   for c in sorted(code(name).glob("*.c"))))
     programs = {
         "arm": [cc, *ARM, *common, f"-I{runtime_header.OUT}", f"-I{ROOT / 'generated'}", str(tests / "difftest.c"),
                 *(str(host / f) for f in ("cpu.c", "pe_image.c", "imports.c", "platform_linux.c")), str(table),
-                f"@{response}", "-lm"],
+                f"@{response}", "-lm", "-Wl,--unresolved-symbols=ignore-all"],      # Core.dll's functions that others call directly: no function with such a call is tested
         "x86": [cc, "--target=i686-linux-android24", *common, "-mno-sse", "-fno-pic", f"-I{tests / 'oracle'}",
                 str(tests / "difftest.c"), str(host / "pe_image.c"), str(host / "platform_linux.c")]}
     for kind, command in programs.items():
@@ -225,7 +232,7 @@ def nan32(text):
     return [0x7FC00000 if w & 0x7F800000 == 0x7F800000 and w & 0x7FFFFF else w for w in words]
 
 
-def compare(x86, arm):
+def compare(x86, arm, gives_xmm):
     """What differs between two results, or None."""
     if x86[0] != "R" or arm[0] != "R":
         if "T" in (x86[0], arm[0]):
@@ -255,7 +262,7 @@ def compare(x86, arm):
         differ.append("x87 depth")
     elif not close(x86[10], arm[10]):
         differ.append("st0")
-    if nan32(x86[11]) != nan32(arm[11]):
+    if gives_xmm and nan32(x86[11]) != nan32(arm[11]):         # else what is left there means nothing, and xmm_locals.py does not keep it
         differ.append("xmm0")
     differ += [f for f, a, b in zip(("memory", "stack", "module data"), x86[12:15], arm[12:15]) if a != b]
     return ", ".join(differ) or None
@@ -271,6 +278,7 @@ def both(name, layout, functions, inputs, pool, x87=0):
 def check(name, functions, estimates, args, pool):
     if args.limit and len(functions) > args.limit:
         functions = functions[::len(functions) // args.limit]
+    gives = {int(n, 16) for n in json.loads((code(name).parent / "gives_xmm.json").read_text())} if not os.environ.get("P2_PLAIN") else set(functions)
     skips, kinds, bad = collections.Counter(), collections.Counter(), {}
     equal, faults, ran, suspects = 0, 0, set(), {}
     x86, arm = both(name, "", functions, args.inputs, pool)
@@ -287,7 +295,7 @@ def check(name, functions, estimates, args, pool):
             if key not in x86 or key not in arm:
                 skips["the function overwrote the test program" + (" (lifted only)" if key in x86 else "")] += 1
                 continue
-            difference = compare(x86[key], arm[key])
+            difference = compare(x86[key], arm[key], a in gives)
             if x86[key][0] == "R":
                 ran.add(a)
             if difference and difference.startswith("skipped"):

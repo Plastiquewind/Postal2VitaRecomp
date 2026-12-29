@@ -9,7 +9,7 @@ name=sys.argv[1]
 def install():
     m.keep_autosave(); r.command(v.IP,"quit PSTL00002; wait 4s")
     subprocess.run([sys.executable,"tools/vita_remote.py","update"],check=True)
-    m.store("args.txt",b"suburbs-3.fuk")
+    m.store("args.txt",b"suburbs-3.fuk -silent")
     f=r.connect(v.IP)
     try: f.delete(r.path(m.DATA+"log.txt"))
     except Exception: pass
