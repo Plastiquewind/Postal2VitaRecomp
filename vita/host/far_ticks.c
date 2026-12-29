@@ -1,7 +1,10 @@
 /* The game updates every object of the level in every frame: about a thousand in a town, most of them things in the pockets of
  * people whom nobody sees. Here those that are over 30 m from the player and were not drawn lately get their update only every
  * second to fourth frame, with the time of the frames in between added, so clocks and walks keep their pace. Those out of sight from
- * 10 m on, and those in sight from 25 m on, get it every second frame.
+ * 10 m on, and those in sight from 25 m on, get it every second frame. Particles (emitters) follow the same rules, and things and particles
+ * out of sight get theirs only every so many frames from 10 m on.
+ *
+ * When a thing had its turn, the frame of its next one is known, and until then only its place in `resting` is looked at, not the thing.
  *
  * An actor's Tick(seconds, kind) is called through a pointer, so host_replace can stand in front of it. The word
  * -everytick on the command line updates everything, and -owntick leaves the loop to the game as well. FAR_TICKS_TIME measures what updates cost, by kind;
@@ -11,14 +14,17 @@
 #include "shim.h"
 #include "objects.h"
 #include "far_ticks.h"
+#include "fast_updates.h"
 #include <string.h>
 
 #define ACTOR_TICK 0x982276D5u              /* AActor::Tick, things without an update of their own kind */
 #define CHECK_OWNER 0x9822A76Du             /* AActor::CheckOwnerUpdated */
 #define PAWN_TICK 0x98C49D40u               /* AFPSPawn::Tick, people and animals */
+#define EMITTER_TICK 0x9822704Fu            /* AEmitter::Tick */
 #define CONTROLLER_TICK 0x98C4CA0Eu         /* AController::Tick as FPSGame's classes call it: their minds */
 void sub_9840B370(void);                    /* where ACTOR_TICK jumps to */
 void sub_98C49D40(void);
+void sub_9842DE30(void);
 void sub_98C4CA0E(void);
 
 /* AActor */
@@ -82,8 +88,8 @@ static void check(uint32_t actor, float seconds, float owed, float given, int do
 }
 #endif
 #ifdef FAR_TICKS_TIME
-static uint64_t spent[3][2];
-static uint32_t times[3][2];
+static uint64_t spent[4][2];
+static uint32_t times[4][2];
 #endif
 
 /* The game's first viewport and in it the player's controller. */
@@ -97,6 +103,7 @@ static uint32_t find_player(uint32_t of_level)
 
 uint32_t far_ticks_player(uint32_t *of_level) { *of_level = level; return level ? find_player(level) : 0; }
 void far_ticks_forget(void) { level = 0; }
+uint32_t far_ticks_level(void) { return level; }
 
 static void report(void)
 {
@@ -107,8 +114,8 @@ static void report(void)
     host_log("CHECK time: %u updates, at most %.4f s wrong, at most %u frames left out in a row\n", (unsigned)seen, worst, (unsigned)rarest);
 #endif
 #ifdef FAR_TICKS_TIME
-    static const char *const kinds[] = {"things", "people", "minds"};
-    for (int i = 0; i < 3; ++i)
+    static const char *const kinds[] = {"things", "people", "minds", "particles"};
+    for (int i = 0; i < 4; ++i)
         host_log("  %s: near %u in %u us, far %u in %u us\n", kinds[i], (unsigned)(times[i][0] / frames), (unsigned)(spent[i][0] / frames),
                  (unsigned)(times[i][1] / frames), (unsigned)(spent[i][1] / frames));
     memset(spent, 0, sizeof spent); memset(times, 0, sizeof times);
@@ -116,11 +123,18 @@ static void report(void)
     frames = updated = left_out = 0;
 }
 
+static uint8_t has_things[4096];            /* a mark for each owner that somebody asked for: things ask whether it had its turn, so it must be looked at */
+#define OWNER_MARK(actor) has_things[((actor) * 0x9E3779B1u) >> 20]
+#define OBJECTS 16384u
+static struct { uint32_t actor, name, until, order; } resting[OBJECTS];
+
 static void new_frame(uint32_t of_level, float seconds)
 {
     /* It happened once: tune.py had the engine call StaticLoadObject directly, and changing the level ran out of memory. */
     static int told;
     if (!host_level_loads && !told++) host_log("FAULT level_change.c is not asked when a level loads: old levels will stay in memory\n");
+    static uint32_t loads;
+    if (loads != host_level_loads) { loads = host_level_loads; memset(has_things, 0, sizeof has_things); memset(resting, 0, sizeof resting); }
     level = of_level;
     now = MEMD(level + SECONDS);
     ++frame;
@@ -162,7 +176,7 @@ static uint32_t far_bearer(uint32_t actor, int kind)
     if (MEM8(who + PHYSICS) > WALKING) return 0;                             /* it falls, or something moves it */
     const float x = MEMF(who + PLACE) - eye[0], y = MEMF(who + PLACE + 4) - eye[1], z = MEMF(who + PLACE + 8) - eye[2];
     const float distance = x * x + y * y + z * z;
-    period = hidden && distance > FAR * FAR ? every : 2;
+    period = hidden && (distance > FAR * FAR || ((kind == 0 || kind == 3) && !updates_as_before)) ? every : 2;
     return distance > (far_ticks_as_before ? FAR * FAR : hidden ? NEARER * NEARER : SEEN_FAR * SEEN_FAR) ? who : 0;
 }
 
@@ -186,14 +200,57 @@ static inline void mark(uint32_t actor)
 static inline int owner_first(uint32_t actor)
 {
     const uint32_t owner = MEM32(actor + ACTOR_OWNER);
+    if (owner) OWNER_MARK(owner) = 1;
     return owner && ((MEM32(owner + FLAGS) >> 5) & 1) != MEM32(level + TURN) && MEM32(MEM32(actor) + 0xD0) == CHECK_OWNER;
 }
 
+/* By the number of an object in the level: this one has no turn before that frame. */
+#define ASLEEP 0xFFFFFFFFu                  /* as a name: one that gets no update at all, looked at every 16th frame */
+static uint32_t order = 1;                  /* counts how often the level's list was put together */
+void far_ticks_list_changed(void) { ++order; }
+static inline int resting_now(uint32_t index, uint32_t actor)
+{
+    return index < OBJECTS && resting[index].actor == actor && resting[index].order == order && (int32_t)(resting[index].until - frame) > 0 && !updates_as_before;
+}
+static void note_asleep(uint32_t index, uint32_t actor)
+{
+    if (index >= OBJECTS || updates_as_before || OWNER_MARK(actor)) return;
+    resting[index].actor = actor; resting[index].name = ASLEEP; resting[index].until = frame + 16 + (index & 15); resting[index].order = order;
+}
+static void note_rest(uint32_t index, uint32_t actor, uint32_t who)
+{
+    if (index >= OBJECTS) return;
+    resting[index].actor = 0;
+    if (!who || updates_as_before || OWNER_MARK(actor)) return;
+    uint32_t next = frame + 1;
+    const uint32_t shift = (who * 0x9E3779B1u) >> 24;
+    while ((next + shift) % period) ++next;
+    resting[index].actor = actor; resting[index].name = MEM32(actor + 0x20); resting[index].until = next; resting[index].order = order;
+}
+/* The same as waits() below does for one whose turn is later, without a look at the object. 0: it has to be looked at. */
+static int still_rests(uint32_t index, uint32_t actor, float seconds)
+{
+    if (!resting_now(index, actor) || OWNER_MARK(actor)) return 0;
+    if (resting[index].name == ASLEEP) return 1;
+    debt *d = &debts[(actor * 0x9E3779B1u) >> 20];
+    const int mine = d->actor == actor && d->name == resting[index].name;
+    const float whole = seconds + (mine && frame - d->frame <= 1 ? d->owed : 0);
+    if (mine ? d->overdue : d->frame + 1 >= frame) return 0;
+    if (whole + seconds > LONGEST) return 0;
+    *d = (debt){actor, resting[index].name, frame, whole, 0};
+    ++left_out;
+#ifdef FAR_TICKS_CHECK
+    check(actor, seconds, whole, 0, 0);
+#endif
+    return 1;
+}
+
 enum { NOW, LATER_FRAME, OWNER_FIRST };
+static uint32_t whose_place;                /* what waits() found: whose place counts for a far one, or 0 */
 /* When the actor gets its update. NOW: *seconds becomes the time for it. */
 static int waits(uint32_t actor, int kind, float *seconds, int *far)
 {
-    const uint32_t who = self ? 0 : far_bearer(actor, kind);
+    const uint32_t who = whose_place = self ? 0 : far_bearer(actor, kind);
     debt *d = &debts[(actor * 0x9E3779B1u) >> 20];
     const int mine = d->actor == actor && d->name == MEM32(actor + 0x20);
     const float whole = *seconds + (mine && frame - d->frame <= 1 ? d->owed : 0);
@@ -335,17 +392,19 @@ static int quiet(uint32_t actor, float seconds)
 #define ITEMS 0x98682594u                   /* the memory they are in (FMemStack): top, end */
 
 /* 1: had its turn, 0: waits for its owner, -1: the translated code has to do it, and nothing was done. */
-static int one(uint32_t here, uint32_t actor, float seconds)
+static int one(uint32_t here, uint32_t actor, float seconds, uint32_t index)
 {
     if (METHOD(actor, TICK) != ACTOR_TICK || MEM32(actor + LEVEL) != here) return -1;
-    if (MEM32(actor + FLAGS) & STATIC) { mark(actor); return 1; }
+    if (MEM32(actor + FLAGS) & STATIC) { mark(actor); note_asleep(index, actor); return 1; }
     if (METHOD(actor, ASK_OWNER) != CHECK_OWNER || MEM8(actor + ROLE) <= 2 || MEM8(actor + REMOTE_ROLE) == 3) return -1;
     int far;
     const int when = waits(actor, 0, &seconds, &far);
+    if (when != OWNER_FIRST) note_rest(index, actor, whose_place);
     if (when == LATER_FRAME) return 1;
     if (when == OWNER_FIRST) {
         const uint32_t item = (MEM32(ITEMS) + 7) & ~7u;
         if (item + 8 > MEM32(ITEMS + 4)) return -1;
+        MEM32(actor + FLAGS) = (MEM32(actor + FLAGS) & ~TICKED) | (~MEM32(level + TURN) << 5 & TICKED);     /* old when it rested: quiet_later() must find it without its turn */
         MEM32(ITEMS) = item + 8;
         MEM32(item) = actor;
         MEM32(item + 4) = MEM32(here + LATER);
@@ -388,9 +447,9 @@ void quiet_ticks(void)
         const uint32_t objects = MEM32(here + 0x2C), count = MEM32(here + 0x30);
         if (index + 8 < count) {
             uint32_t next = MEM32(objects + 4 * (index + 8));
-            if (next) { FETCH(next); FETCH(next + FLAGS); FETCH(next + EVERY); FETCH(next + LEVEL); }
+            if (next && !resting_now(index + 8, next)) { FETCH(next); FETCH(next + FLAGS); FETCH(next + EVERY); FETCH(next + LEVEL); }
             next = MEM32(objects + 4 * (index + 4));
-            if (next && !(MEM32(next + FLAGS) & STATIC)) {
+            if (next && !resting_now(index + 4, next) && !(MEM32(next + FLAGS) & STATIC)) {
                 const uint32_t owner = MEM32(next + ACTOR_OWNER), state = MEM32(next + STATE);
                 if (owner) { FETCH(owner + FLAGS); FETCH(owner + ACTOR_OWNER); FETCH(owner + PLACE); }
                 if (state) FETCH(state + 0x20);
@@ -398,9 +457,15 @@ void quiet_ticks(void)
             }
         }
         const uint32_t actor = MEM32(objects + 4 * index);
-        if (!actor || (MEM32(actor + FLAGS) & DELETED)) continue;
-        const int turn = one(here, actor, seconds);
-        if (turn < 0) break;
+        if (!actor) continue;
+        if (still_rests(index, actor, seconds)) { ++many; continue; }
+        if (MEM32(actor + FLAGS) & DELETED) continue;
+        const int turn = one(here, actor, seconds, index);
+        if (turn < 0) {                     /* the translated code may ask its owner too */
+            const uint32_t owner = MEM32(actor + ACTOR_OWNER);
+            if (owner) OWNER_MARK(owner) = 1;
+            break;
+        }
         many += (uint32_t)turn;
     }
     had_turns(many);
@@ -418,7 +483,7 @@ void quiet_later(void)
     for (; item; item = MEM32(item + 4)) {
         const uint32_t actor = MEM32(item), flags = MEM32(actor + FLAGS);
         if (((flags >> 5) & 1) == MEM32(here + TURN) || (flags & DELETED)) continue;
-        const int turn = one(here, actor, seconds);
+        const int turn = one(here, actor, seconds, OBJECTS);
         if (turn < 0) break;
         many += (uint32_t)turn;
     }
@@ -428,6 +493,7 @@ void quiet_later(void)
 
 static void actor_tick(void) { tick(0, sub_9840B370); }
 static void pawn_tick(void) { tick(1, sub_98C49D40); }
+static void emitter_tick(void) { if (updates_as_before) sub_9842DE30(); else tick(3, sub_9842DE30); }
 static void controller_tick(void) { tick(2, sub_98C4CA0E); }
 
 void far_ticks_install(void)
@@ -437,4 +503,6 @@ void far_ticks_install(void)
     host_replace(ACTOR_TICK, actor_tick);
     host_replace(PAWN_TICK, pawn_tick);
     host_replace(CONTROLLER_TICK, controller_tick);
+    host_replace(EMITTER_TICK, emitter_tick);
+    fast_updates_install();
 }

@@ -21,7 +21,7 @@ import runtime_header
 
 GAME = os.environ.get("POSTAL2_GAME", "C:/Program Files (x86)/Steam/steamapps/common/POSTAL2Complete")
 OUT, RUN = d.ROOT / "build/boot", d.ROOT / "build/run"
-HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "picture_size", "shaders", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "fast_scripts", "fast_interpreter", "far_ticks", "helpers", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "of_class", "near_actors", "draw_states", "draw_calls", "later", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis",
+HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "shared_keys", "level_change", "d3d8", "picture_size", "shaders", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "fast_scripts", "fast_interpreter", "far_ticks", "fast_updates", "helpers", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "of_class", "near_actors", "draw_states", "draw_calls", "later", "skin", "matrix", "line_checks", "line_actors", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "sound", "sound_actors", "sound_out", "music", "vorbis",
         "boot", "platform_linux")
 
 # Functions of the game that vita/host/fast_load.c, fast_view.c, fast_collect.c, fast_light.c, fast_ground.c, fast_scripts.c, fast_interpreter.c and shared_keys.c stand in front of.
@@ -30,7 +30,7 @@ WRAPPED = ("sub_9802A540", "sub_9805BAF0", "sub_98965620", "sub_98029D80", "sub_
            "sub_980201A0", "sub_98023C80", "sub_98B73510", "sub_98B735F0", "sub_9845BD30", "sub_98B84580", "sub_98B856A0", "sub_98B74B70",
            "sub_98B741D0", "sub_98B73CB0", "sub_98B73F40", "sub_98B73A20", "sub_98B81220", "sub_98B80F90", "sub_98494180", "sub_982F4FB0", "sub_984003C0", "sub_984010B0", "sub_983FB350", "sub_984F25A0", "sub_984DD110", "sub_983A7C60",
            "sub_98B82F00", "sub_98B82730", "sub_98B85060", "sub_98B83390",
-           "sub_983FB7A0", "sub_983FB9C0", "sub_983C8BB0", "sub_98459420", "sub_98476FF0", "sub_983FD680", "sub_983A7FB0", "sub_983A88C0", "sub_983A65D0",
+           "sub_983FB7A0", "sub_983FB9C0", "sub_983C8BB0", "sub_98459420", "sub_98476FF0", "sub_983FD680", "sub_98417CF0", "sub_983A7FB0", "sub_983A88C0", "sub_983A65D0",
            "sub_983A6E80", "sub_984B71B0", "sub_984026B0", "sub_9842AA10", "sub_98AF6050", "sub_98AF7B70", "sub_98AF2D40", "sub_98406250",
            "sub_9806D030", "sub_984921F0", "sub_984AE370", "sub_984AE4F0", "sub_98470420", "sub_984703E0", "sub_9835E580", "sub_9835D060", "sub_9846DAB0", "sub_984E9AC0", "sub_984DC230", "sub_98056310", "sub_98057020")
 

@@ -3,6 +3,7 @@
  * The linker leads the calls here (--wrap, in tools/vita_build.py and tools/boot.py). With FAST_VIEW_CHECK defined, each
  * call also does the original and compares. */
 #include "shim.h"
+#include "fast_updates.h"
 #include <math.h>
 
 void __real_sub_984705D0(void);
@@ -124,6 +125,7 @@ typedef struct { uint32_t volume, model, nodes, count, place[9], first[4], last[
 static struct { volume_key key; const node *tree; } known[KNOWN];
 static node room[ROOM];
 static uint32_t room_used;
+uint32_t volume_trees = 1;                  /* how often the memory began anew */
 
 static const node *tree_of(uint32_t volume, uint32_t model)
 {
@@ -144,6 +146,7 @@ static const node *tree_of(uint32_t volume, uint32_t model)
         slot = first;
         memset(known, 0, sizeof known);
         room_used = 0;
+        ++volume_trees;
     }
     float coords[12];
     const uint32_t to = ADDRESS(coords);
@@ -162,6 +165,31 @@ static const node *tree_of(uint32_t volume, uint32_t model)
     known[slot].key = key;
     known[slot].tree = tree;
     return tree;
+}
+
+/* For fast_updates.c, which keeps the answer for a while. */
+#define NO_TREE 2u
+void volume_shape_of(uint32_t volume, volume_shape *shape)
+{
+    const uint32_t model = MEM32(volume + BRUSH);
+    shape->tree = NULL;
+    shape->outside = NO_TREE;
+    if (!model) return;
+    if (!MEM32(model + NODE_COUNT)) { shape->outside = MEM32(model + ROOT_OUTSIDE) != 0; return; }
+    if (MEM32(MEM32(model) + POINT_CHECK) != MODEL_POINT_CHECK || MEM32(MEM32(volume) + TO_WORLD) != BRUSH_TO_WORLD) return;
+    if ((shape->tree = tree_of(volume, model)) != NULL) shape->outside = MEM32(model + ROOT_OUTSIDE) != 0;
+}
+int volume_shape_has(const volume_shape *shape, const float place[3])
+{
+    if (shape->outside == NO_TREE) return -1;
+    uint32_t outside = shape->outside;
+    const node *const tree = shape->tree;
+    for (int32_t i = tree ? 0 : -1; i != -1;) {
+        const int front = plane_dot(tree[i].plane, place[0], place[1], place[2]) > 0.0f;
+        outside = front ? outside || tree[i].solid : outside && !tree[i].solid;
+        i = tree[i].child[front];
+    }
+    return !outside;
 }
 
 void __wrap_sub_984413C0(void)

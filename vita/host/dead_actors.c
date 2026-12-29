@@ -9,6 +9,8 @@
 #include "shim.h"
 #include "objects.h"
 #include "dead_actors.h"
+#include "fast_updates.h"
+#include "far_ticks.h"
 #include <string.h>
 
 void __real_sub_983FD680(void);
@@ -404,10 +406,31 @@ void __wrap_sub_983FD680(void)
 {
     const uint32_t level = g_ecx, now = MEM32(g_esp + 4);
     if (dead_actors_original || MEM32(MEM32(EDITOR)) || MEM32(NO_REFERENCES_LISTED) || !ready()) { __real_sub_983FD680(); return; }
-    if (!now) { g_ecx = level; guest_call(MEM32(MEM32(level) + COMPACT), 0, NULL, 1); }
+    /* The level's list is only put together when somebody has died since: the dead are on a list of their own, the last one first. */
+    static uint32_t level_then, dead_then, loads_then;
+    if (!now) {
+        const uint32_t dead_now = MEM32(level + DELETED_LIST);
+        const int as_it_was = !updates_as_before && level_then == level && dead_then == dead_now && loads_then == host_level_loads;
+#ifdef P2_SCENE_CHECK_BUILD
+        if (as_it_was) {
+            uint32_t gone = 0;
+            for (uint32_t i = MEM32(level + 0x108); i < MEM32(level + ACTORS + 4); ++i) { const uint32_t a = MEM32(MEM32(level + ACTORS) + 4 * i); gone += !a || (MEM32(a + FLAGS) & DELETED); }
+            fast_updates_nobody_died(!gone);
+        }
+        if (1) {
+#else
+        if (!as_it_was) {
+#endif
+            if (!as_it_was) far_ticks_list_changed();
+            g_ecx = level;
+            guest_call(MEM32(MEM32(level) + COMPACT), 0, NULL, 1);
+        }
+        if (far_ticks_level() == level) { level_then = level; dead_then = dead_now; loads_then = host_level_loads; }
+    }
     uint32_t count = 0;
     for (uint32_t a = MEM32(level + DELETED_LIST); a && count < ENOUGH; a = MEM32(a + NEXT_DELETED)) ++count;
     if (count && (now || count == ENOUGH)) {
+        level_then = 0;                     /* the memory of the dead may be another one's soon */
         const int done = !fights_as_before && together(level), mine = done || dead_actors_collect(level);
         for (uint32_t i = 0; !done && i < MEM32(level + ACTORS + 4); ++i) {
             const uint32_t *list = (const uint32_t *)GPTR(MEM32(level + ACTORS)), actor = list[i];

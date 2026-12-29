@@ -108,7 +108,7 @@ void phases_give(const char *class)
 }
 
 #ifdef PHASES
-extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone;    /* scene_walk.c, drawn_objects.c, sound.c */
+extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
 /* A line for the game's console, as "SwitchWeapon 2". */
@@ -431,12 +431,12 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else scene_objects_alone = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else updates_as_before = next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);

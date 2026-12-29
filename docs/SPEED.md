@@ -707,6 +707,34 @@ original, 0 wrong. The check of the walk reports a difference in the third walk 
 
 30 frames a second (33 ms) are still not reached.
 
+## Updates of objects (run 105)
+
+In the street the updates took 8.2 of 47 ms (profile of run 101). Most of that was looking at objects only to find that nothing is to be done, and three questions asked again and again:
+
+- **Objects whose turn is later are not touched** (`far_ticks.c`). When a far thing had its turn, the frame of the next one is known; until then only a note by its place in the
+  level's list is read. Objects that never get an update are looked at every 16th frame. An object whose things ask whether it had its turn is looked at in every frame, as before.
+- **Fewer turns for what nobody sees.** Things and particles out of sight get theirs only every so many frames (at most every fourth) from 10 m on; it was every second one up to 30 m, and
+  particles had one in every frame. They are given the time of the frames in between.
+- **The level's list** is put together only after somebody died, not in every frame (`dead_actors.c`).
+- **The rooms that a box is in**, **the volume that a place is in** and **the animation of a name** are answered by hand (`fast_updates.c`). The volumes are looked at anew after 500 questions, so
+  one that moves or changes its rank is known that much later.
+
+Old and new took turns every 8 frames in one scene (`do trial 13`, 60 frames each a round), ms a frame:
+
+| place in `suburbs-3` | new | as before |
+| --- | --- | --- |
+| start | 36.3, 35.7 | 37.4, 37.2 |
+| street east | 39.7, 39.0 | 41.6, 42.0 |
+| street north | 51.8 | 55.8 |
+| C0 | 42.3, 40.3 | 44.8, 41.9 |
+| a fight, 18 rounds | 67.0 | 70.4 |
+
+In the fight 16 of the 18 rounds were faster. 30 frames a second are not reached in these places. What is left in a fight, from four timed fights: the picture on
+top (`AWWrapHUD.PostRender`) 6.2 ms, particles 3.6 ms, `DudePlayer.Fire` 2.7 ms on average and 15 to 80 ms in the frame of a shot.
+
+The check build compared the answers with the original in `suburbs-3`, `parade`, `EastMall` and `suburbs-1`, with fights in the first three: none wrong. With `FAR_TICKS_CHECK` the objects
+were given all of their time; in `EastMall` one was once 0.17 s off, which happens with the old rules as well. Not measured: how much each part of this brings alone.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went
