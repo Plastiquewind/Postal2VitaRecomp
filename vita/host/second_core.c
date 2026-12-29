@@ -17,6 +17,7 @@
  *   - Files: the game's thread waits before it reads during a drawing, since textures load when they are first drawn. */
 #include "shim.h"
 #include "second_core.h"
+#include "later.h"
 #include <malloc.h>
 #ifdef __vita__
 #include <psp2/kernel/cpu.h>
@@ -159,6 +160,7 @@ static void end(void)
 static void drain(void)
 {
     if (__atomic_load_n(&done.value, __ATOMIC_ACQUIRE) == at) return;
+    later_help();
     const uint64_t start = host_ticks_us();
     for (uint32_t rounds = 0; __atomic_load_n(&done.value, __ATOMIC_ACQUIRE) != at;) pause_a_little(&rounds);
     seen_done = at;
@@ -209,8 +211,24 @@ static uint64_t starved_us, trial_busy, trial_waited;
 static uint32_t trial_waits;
 #endif
 
+/* Contents that the game only noted (later.c) are there after this. */
+static void make_contents(uint32_t given)
+{
+    stand_in *s = (stand_in *)GPTR(given);
+    if (!s->later) return;
+    later_finish(s->later);
+#ifdef P2_SCENE_CHECK_BUILD                  /* the original's come after them */
+    static uint32_t checked, wrong;
+    const uint32_t size = (uint32_t)abs(s->size);
+    if (memcmp(GPTR(s->contents), GPTR(s->contents + ((size + 15) & ~15u)), size) && ++wrong < 10) host_log("CHECK later: %u bytes differ\n", (unsigned)size);
+    if (++checked % 200 == 0) host_log("CHECK later: %u done, %u wrong\n", (unsigned)checked, (unsigned)wrong);
+#endif
+}
+
 static void call(const uint32_t *record)
 {
+    if (record[1] == OP_98B83560) make_contents(record[3]);
+    else if (record[1] == OP_98B83390) make_contents(record[2]);
     const uint32_t op = record[1], words = methods[op].words, esp = g_esp;
     const uint32_t *arguments = record + 2;
     g_esp -= 4 * words + 4;
@@ -563,6 +581,22 @@ static void queue_98B85060(void)            /* SetVertexStreams(shader, streams,
     answer(total, 3);
 }
 
+/* Writes the contents of vertices or indices, or notes how. In the checking build both, one after the other. */
+#ifdef P2_SCENE_CHECK_BUILD
+#define ROOM_FOR(size, note) (rounded(size) * ((note) ? 2 : 1) + rounded(note))
+#else
+#define ROOM_FOR(size, note) (rounded(size) + rounded(note))
+#endif
+static void contents_of(stand_in *s, uint32_t real, uint32_t method, uint32_t size, uint32_t note)
+{
+    if (!note) { ask_for(real, method, s->contents); return; }
+    uint32_t *const to = (uint32_t *)GPTR(s->contents + ROOM_FOR(size, note) - rounded(note));
+#ifdef P2_SCENE_CHECK_BUILD
+    ask_for(real, method, s->contents + rounded(size));
+#endif
+    later_note(real, MEM32(MEM32(real) + method), to);
+    s->later = later_add(to, GPTR(s->contents));
+}
 static void queue_98B83560(void)            /* SetDynamicStream(shader, stream): the number of its first vertex */
 {
     if (!QUEUED) { SET_DYNAMIC_STREAM(); return; }
@@ -576,8 +610,8 @@ static void queue_98B83560(void)            /* SetDynamicStream(shader, stream):
     if (raw < 0 || would > vertices.size || (uint32_t)would / (uint32_t)stride > MEM32(device + LAST_VERTEX)) vertices.at = 0;
     const int32_t start = (vertices.at - 1 + stride) / stride * stride;
     vertices.at = start + size;
-    const uint32_t each = rounded(sizeof(stand_in));
-    uint32_t *to = begin(OP_98B83560, 24 + each + rounded((uint32_t)size));
+    const uint32_t each = rounded(sizeof(stand_in)), note = later_size(real, MEM32(MEM32(real) + 0x1C));
+    uint32_t *to = begin(OP_98B83560, 24 + each + ROOM_FOR((uint32_t)size, note));
     stand_in *s = (stand_in *)(void *)(to + 6);             /* the record's header has 8 bytes: this is at a multiple of 16 */
     to[0] = shader;
     to[1] = ADDRESS(s);
@@ -589,7 +623,7 @@ static void queue_98B83560(void)            /* SetDynamicStream(shader, stream):
     s->size = raw;
     s->count = ask_for(real, 0x18, ADDRESS(s->parts));
     s->contents = ADDRESS(s) + each;
-    ask_for(real, 0x1C, s->contents);
+    contents_of(s, real, 0x1C, (uint32_t)size, note);
     const uint32_t first = to[2];
     end();
     answer(first, 2);
@@ -647,7 +681,8 @@ static void queue_98B83390(void)            /* SetDynamicIndexBuffer(indices, fi
     if (indices[which].at + size > indices[which].size) indices[which].at = 0;
     const uint32_t first = (uint32_t)(indices[which].at / one);
     indices[which].at += size;
-    uint32_t *to = begin(OP_98B83390, 24 + each + rounded((uint32_t)size));
+    const uint32_t note = later_size(real, MEM32(MEM32(real) + 0xC));
+    uint32_t *to = begin(OP_98B83390, 24 + each + ROOM_FOR((uint32_t)size, note));
     stand_in *s = (stand_in *)(void *)(to + 6);
     to[0] = ADDRESS(s);
     to[1] = base;
@@ -658,7 +693,7 @@ static void queue_98B83390(void)            /* SetDynamicIndexBuffer(indices, fi
     s->stride = (uint32_t)one;
     s->size = size;
     s->contents = ADDRESS(s) + each;
-    ask_for(real, 0xC, s->contents);
+    contents_of(s, real, 0xC, (uint32_t)size, note);
     end();
     answer(first, 2);
 }
@@ -736,6 +771,7 @@ static void trial(void)
 
 static void report(void)
 {
+    later_frame();                          /* the ring is empty */
     enum { FRAMES = 300 };
     if (++counts.frames < FRAMES) return;
     host_log("second core: %u us busy a frame, the game waited %u us in %u times; %u calls, %u KB\n", (unsigned)(counts.busy / FRAMES),

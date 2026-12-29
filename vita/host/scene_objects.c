@@ -10,16 +10,20 @@
  * sorted into the rooms (the parts of the level) once, passed over here, and put on a room's list when scene_walk.c comes to that room (scene_fixed_room),
  * in the same order as the original would. If the original's walk is used, all rooms get theirs before it (scene_fixed_all).
  *
+ * The others, about a thousand, are asked by all three processors (helpers.h), 64 numbers at a time. The game's own thread then goes
+ * over the answers in order. What it needs of an object lies in the shared cache by then.
+ *
  * With SCENE_OBJECTS_CHECK the translated code does everything again, and the lists are compared byte by byte. */
 #include "shim.h"
 #include "objects.h"
+#include "helpers.h"
 
 #ifdef P2_SCENE_CHECK_BUILD
 #define SCENE_OBJECTS_CHECK
 #endif
 
 void scene_objects(void);
-int scene_objects_as_before;                /* the trial in phases.c */
+int scene_objects_as_before, scene_objects_alone;   /* the trials in phases.c */
 
 #define FILTER 0x9822B870u                  /* FLevelSceneNode's method 0x24 */
 #define SKELETAL_MESH 0x98854E58u           /* the class */
@@ -241,57 +245,109 @@ void scene_fixed_check(uint32_t scene, uint32_t level, uint32_t lists, uint32_t 
 }
 #endif
 
+/* ---------------------------------------------------- the answers, by all processors */
+#define SHARE 64u
+#define SHARES (OBJECTS / SHARE)
+static uint8_t answers[OBJECTS] __attribute__((aligned(64)));
+static struct { uint32_t objects, count; int with_lights; } asked;
+/* The number of the round, and below it the first share that nobody has taken. So one who comes late can take nothing of another round. */
+static uint32_t next_share __attribute__((aligned(64)));
+static uint32_t shares_done[SHARES];        /* the round in which it was done */
+static uint32_t rounds;
+
+static void ask_share(uint32_t share)
+{
+    const uint32_t *const objects = (const uint32_t *)GPTR(asked.objects), count = asked.count;
+    uint32_t end = (share + 1) * SHARE;
+    if (end > count) end = count;
+    for (uint32_t index = share * SHARE; index < end; ++index) {
+        if (index + 6 < end) {
+            const uint32_t next = objects[index + 6];
+            if (next && !(passed_over && fixed[index + 6])) { FETCH(next + 0x28); FETCH(next + 0x1DC); }
+        }
+        if (index + 3 < end) {
+            const uint32_t next = objects[index + 3];
+            if (next && !(passed_over && fixed[index + 3]) && !(MEM32(next + 0x28) & 2)) { FETCH(next + 0x9C); FETCH(next + 0xB0); FETCH(next + 0xD4); FETCH(next + 0x1A4); }
+        }
+        const uint32_t actor = objects[index];
+        int answer = SKIP;
+        if (passed_over && fixed[index]) {
+            if (fixed[index] == actor) { answers[index] = SKIP; continue; }
+            fixed[index] = 0;               /* it is gone, and another one may have its number */
+        }
+        if (actor && index >= 2) {
+            answer = decide(actor, asked.with_lights);
+            if (answer == TO_NODES || answer == TO_DYNAMIC) {
+                const uint32_t drawn = MEM32(actor + 0xD4);
+                if (drawn) FETCH(drawn + 0x78);
+                if (answer == TO_NODES) FETCH(MEM32(actor + 0xAC));
+            }
+        }
+        answers[index] = (uint8_t)answer;
+    }
+}
+/* Takes a share of this round and does it. 0: none is left. */
+static int take_share(uint32_t round)
+{
+    uint32_t next = __atomic_load_n(&next_share, __ATOMIC_ACQUIRE);
+    do {
+        if (next >> 12 != round || (next & 0xFFFu) * SHARE >= asked.count) return 0;
+    } while (!__atomic_compare_exchange_n(&next_share, &next, next + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    ask_share(next & 0xFFFu);
+    __atomic_store_n(&shares_done[next & 0xFFFu], round, __ATOMIC_RELEASE);
+    return 1;
+}
+static void help(void)
+{
+    const uint32_t round = __atomic_load_n(&next_share, __ATOMIC_ACQUIRE) >> 12;
+    while (round && take_share(round));     /* 0: between two rounds */
+}
+/* 0: too many objects */
+static int ask_all(uint32_t ebp)
+{
+    const uint32_t level = LEVEL, count = MEM32(level + 0x30);
+    if (count > OBJECTS) return 0;
+    rounds = rounds % 0xFFFFFu + 1;
+    __atomic_store_n(&next_share, 0, __ATOMIC_RELEASE);     /* no round, while the question changes */
+    asked.objects = MEM32(level + 0x2C); asked.count = count; asked.with_lights = WITH_LIGHTS != 0;
+    __atomic_store_n(&next_share, rounds << 12, __ATOMIC_RELEASE);
+    if (!scene_objects_alone) helpers_call(help);
+    return 1;
+}
+
 /* Does objects from index on, and returns the first one that it did not do. */
 static uint32_t hang(uint32_t ebp, uint32_t index)
 {
-    const uint32_t level = LEVEL, count = MEM32(level + 0x30), nodes = NODES, end = MEM32(MEMORY + 4);
-    const uint32_t *const objects = (const uint32_t *)GPTR(MEM32(level + 0x2C));
+    const uint32_t count = asked.count, nodes = NODES, end = MEM32(MEMORY + 4);
+    const uint32_t *const objects = (const uint32_t *)GPTR(asked.objects);
     uint32_t *const sprites = (uint32_t *)GPTR(SPRITES);
-    const int with_lights = WITH_LIGHTS != 0;
     uint32_t dynamic = DYNAMIC, top = MEM32(MEMORY);
-    for (; index < count; ++index) {
-        if (index + 9 < count) {
-            uint32_t next = objects[index + 9];
-            if (next && !(passed_over && fixed[index + 9])) { FETCH(next + 0x28); FETCH(next + 0x1DC); }
-            next = objects[index + 5];
-            if (next && !(passed_over && fixed[index + 5]) && !(MEM32(next + 0x28) & 2)) { FETCH(next + 0x9C); FETCH(next + 0xB0); FETCH(next + 0xD4); FETCH(next + 0x1A4); }
+    for (uint32_t share = ~0u; index < count; ++index) {
+        if (index / SHARE != share) {
+            share = index / SHARE;
+            while (__atomic_load_n(&shares_done[share], __ATOMIC_ACQUIRE) != rounds) take_share(rounds);
         }
-        if (index + 2 < count) {            /* what the last lines of an object lead to */
-            const uint32_t next = objects[index + 2];
-            if (next && !(passed_over && fixed[index + 2]) && !(MEM32(next + 0x28) & 2)) {
-                const uint32_t drawn = MEM32(next + 0xD4);
-                if (drawn) FETCH(drawn + 0x78);
-                FETCH(MEM32(next + 0xAC));
-            }
-        }
-        const uint32_t actor = objects[index];
-        if (passed_over && fixed[index]) {
-            if (fixed[index] == actor) { sprites[index] = 0; continue; }
-            fixed[index] = 0;               /* it is gone, and another one may have its number */
-        }
-        if (actor) {
-            const int answer = decide(actor, with_lights);
-            if (answer == ASK) break;
-            if (answer != SKIP) {
-                const uint32_t in = answer == TO_NODES ? MEM32(actor + 0xB0) : 1, item = (top + 7) & ~7u;
-                if (in > 4096 || item + 8 * in > end) break;
-                top = item + 8 * in;
-                if (answer == TO_NODES) {
-                    const uint32_t *const parts = (const uint32_t *)GPTR(MEM32(actor + 0xAC));
-                    for (uint32_t i = 0; i < in; ++i) {
-                        const uint32_t list = nodes + 4 * parts[i];
-                        MEM32(item + 8 * i) = index;
-                        MEM32(item + 8 * i + 4) = MEM32(list);
-                        MEM32(list) = item + 8 * i;
-                    }
-                } else {
-                    MEM32(item) = index;
-                    MEM32(item + 4) = dynamic;
-                    dynamic = item;
+        const int answer = answers[index];
+        if (answer == ASK) break;
+        if (answer != SKIP) {
+            const uint32_t actor = objects[index], in = answer == TO_NODES ? MEM32(actor + 0xB0) : 1, item = (top + 7) & ~7u;
+            if (in > 4096 || item + 8 * in > end) break;
+            top = item + 8 * in;
+            if (answer == TO_NODES) {
+                const uint32_t *const parts = (const uint32_t *)GPTR(MEM32(actor + 0xAC));
+                for (uint32_t i = 0; i < in; ++i) {
+                    const uint32_t list = nodes + 4 * parts[i];
+                    MEM32(item + 8 * i) = index;
+                    MEM32(item + 8 * i + 4) = MEM32(list);
+                    MEM32(list) = item + 8 * i;
                 }
-                const uint32_t drawn = MEM32(actor + 0xD4);
-                if (drawn) MEM32(drawn + 0x78) = 0;
+            } else {
+                MEM32(item) = index;
+                MEM32(item + 4) = dynamic;
+                dynamic = item;
             }
+            const uint32_t drawn = MEM32(actor + 0xD4);
+            if (drawn) MEM32(drawn + 0x78) = 0;
         }
         sprites[index] = 0;
     }
@@ -353,6 +409,7 @@ void scene_objects(void)
         if (usable && now.zone && !scene_objects_as_before) passed_over = is_sorted(LEVEL, MEM32(V(0xF8C) + 0xC4));
 #endif
     }
+    if (index == 2 && usable) usable = ask_all(ebp);
 #ifdef SCENE_OBJECTS_CHECK
     if (index != 2 && done.to > done.from && index == done.to) compare(ebp);
     if (usable && (index == 2 || index > done.to || done.to == done.from || index == done.to)) predict(ebp, index);

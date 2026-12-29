@@ -15,6 +15,7 @@ typedef struct {
     uint32_t has_contents, flags[2], count;
     uint32_t parts[16];                     /* what a vertex is made of, `count` pairs */
     uint32_t contents;
+    uint32_t later;                         /* the job of later.c that makes the contents; 0: they are there */
 } stand_in;
 extern uint32_t stand_in_vertices[8], stand_in_indices[5];      /* their tables of methods */
 #ifdef P2_TRIAL

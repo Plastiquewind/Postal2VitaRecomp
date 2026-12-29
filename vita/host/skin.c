@@ -13,6 +13,7 @@
  * the result into the shared list as well, and the low 12 bits are 6 * bone; with two bones or more the low 28 bits are
  * also its weight, and a token for each further bone follows. Then the two texture coordinates. */
 #include "shim.h"
+#include "later.h"
 #include <arm_neon.h>
 #include <malloc.h>
 #include <stdlib.h>
@@ -35,9 +36,8 @@ void __wrap_sub_98494180(void);
 
 typedef struct { float32x4_t x, y, z, at; } matrix;     /* columns */
 
-static matrix *matrices;
-static float *shared;
-static uint32_t matrices_size, shared_size;
+typedef struct { matrix *matrices; float *shared; uint32_t matrices_size, shared_size; } buffers;
+static buffers of_thread[3];                /* the game's, the renderer's, the helper's */
 
 /* A buffer that only grows. What was in it is lost then. */
 static void *room(void *old, uint32_t *size, uint32_t wanted)
@@ -57,10 +57,10 @@ static inline float32x4_t turned(const matrix *m, float32x4_t v)
     return vmlaq_lane_f32(r, m->z, vget_high_f32(v), 0);
 }
 
-static void prepare(uint32_t mesh, uint32_t instance, uint32_t count)
+static void prepare(buffers *mine, uint32_t mesh, const float *now, uint32_t count)
 {
-    const float *now = (const float *)GPTR(MEM32(instance + BONES)), *rest = (const float *)GPTR(MEM32(mesh + AT_REST));
-    matrices = room(matrices, &matrices_size, count * (uint32_t)sizeof(matrix));
+    const float *rest = (const float *)GPTR(MEM32(mesh + AT_REST));
+    matrix *const matrices = mine->matrices = room(mine->matrices, &mine->matrices_size, count * (uint32_t)sizeof(matrix));
     for (uint32_t i = 0; i < count; ++i, now += 12, rest += 12) {
         const matrix bone = {{now[3], now[6], now[9], 0}, {now[4], now[7], now[10], 0}, {now[5], now[8], now[11], 0}, {now[0], now[1], now[2], 0}};
         const float32x4_t x = {rest[3], rest[6], rest[9], 0}, y = {rest[4], rest[7], rest[10], 0}, z = {rest[5], rest[8], rest[11], 0};
@@ -72,7 +72,7 @@ static void prepare(uint32_t mesh, uint32_t instance, uint32_t count)
 }
 
 /* Returns the end of what it wrote. A vertex is written in overlapping steps: place, normal, texture coordinates. */
-static uint8_t *skin(const uint32_t *token, const uint8_t *from, uint8_t *to)
+static uint8_t *skin(const matrix *matrices, float *shared, const uint32_t *token, const uint8_t *from, uint8_t *to)
 {
     const int32x4_t shift = {0, -10, -20, 0};
     const uint32x4_t ten_bits = vdupq_n_u32(0x3FF);
@@ -124,12 +124,19 @@ static uint8_t *skin(const uint32_t *token, const uint8_t *from, uint8_t *to)
     return to;
 }
 
+static uint8_t *skin_with(buffers *mine, uint32_t lod, uint32_t mesh, const float *bones, uint32_t count, uint8_t *to)
+{
+    mine->shared = room(mine->shared, &mine->shared_size, MEM32(lod + LOD_SHARED) * 24u + 32u);
+    prepare(mine, mesh, bones, count);
+    return skin(mine->matrices, mine->shared, (const uint32_t *)GPTR(MEM32(lod)), (const uint8_t *)GPTR(MEM32(lod + LOD_VERTICES)), to);
+}
+uint32_t skin_lod(uint32_t mesh, uint32_t instance) { return MEM32(mesh + LODS) + MEM32(instance + LOD_NOW) * LOD_SIZE; }
+uint32_t skin_bones(uint32_t instance) { return MEM32(instance + BONE_COUNT); }
+uint32_t skin_keeps(uint32_t instance) { return MEM32(instance + KEEPS_VERTICES); }
+void skin_later(int who, uint32_t lod, uint32_t mesh, const float *bones, uint32_t count, uint8_t *to) { skin_with(&of_thread[who], lod, mesh, bones, count, to); }
 static uint8_t *skin_mesh(uint32_t mesh, uint32_t instance, uint8_t *to)
 {
-    const uint32_t lod = MEM32(mesh + LODS) + MEM32(instance + LOD_NOW) * LOD_SIZE;
-    shared = room(shared, &shared_size, MEM32(lod + LOD_SHARED) * 24u + 32u);
-    prepare(mesh, instance, MEM32(instance + BONE_COUNT));
-    return skin((const uint32_t *)GPTR(MEM32(lod)), (const uint8_t *)GPTR(MEM32(lod + LOD_VERTICES)), to);
+    return skin_with(&of_thread[0], skin_lod(mesh, instance), mesh, (const float *)GPTR(MEM32(instance + BONES)), skin_bones(instance), to);
 }
 
 /* (mesh, instance, where to), arguments left to the caller */

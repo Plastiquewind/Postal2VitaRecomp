@@ -681,6 +681,32 @@ compared on the Vita: four times, the same.
 
 Left over in the slowest frames: a shot itself (30 to 60 ms: scripts of everybody near), and a sound that is loaded when it is first heard (10 to 54 ms).
 
+## Streets: work for the other two cores (runs 101 to 103)
+
+The game's own core limits a street frame: the renderer's core is busy for 26 to 35 ms of 40 to 50, the sound takes 4 of every 23 ms of the third. So work that only reads went over there.
+
+- **Contents made later** (`later.c`). For each draw of a see-through mesh its triangles were sorted by distance, for the ground index lists were put together, and people's vertices were moved with their bones. The game now
+  notes only what that takes (eye, bones, lists). The third core begins at once, the renderer does what nobody has begun when it needs it, and the game does the rest before it waits.
+- **Which objects are wanted** (`scene_objects.c`, `helpers.c`): the thousand objects that may move are asked by all three cores, 64 numbers at a time.
+- **The ground's parts** (`ground_parts` in `scene_walk.c`): 16 in a row are tested by one box around them first. There are 1,024, of which some 60 to 70 are in view.
+
+Old and new in turns within one scene, ms a frame gained (60 frames each way a round, two runs):
+
+| | start | street, east | street, north | other end of town |
+|---|---|---|---|---|
+| contents made later | -0.7 to 0.6 | 1.2 to 1.4 | -0.5 to 3.1 | -0.3 to 0.1 |
+| objects by all cores | 0.9 to 1.4 | 0.9 to 1.8 | 0.6 to 1.2 | 0.7 to 1.5 |
+
+The ground's test had no turns of its own. In the profile the tests took 0.9 ms before it. Whole runs: standing at the start 40 to 42 ms in the first half minute (42 to 44 in runs 98, 100 and 101), then 36 to 37 (run 101: 38 to 39); street looking east 40 to 41 (run 101: 43 to 45).
+Run 102 was 5 ms slower than the others at the start and in the street, old and new way alike, and as fast as the others at the end; why is not known.
+
+A first version left all contents to the renderer's core. It gained 1 to 4 ms in the street and lost 1 elsewhere: that work comes last in a frame, and the game waited for it.
+
+Checked on the PC (`scene_check.py`, now with `--draw`, since without it nothing is given to the renderer) in four levels, not each check in each: 73,000 contents, 2.7 million objects and 150 views of the ground against the
+original, 0 wrong. The check of the walk reports a difference in the third walk of `suburbs-3` and `suburbs-1`; it did so on 27 December already.
+
+30 frames a second (33 ms) are still not reached.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

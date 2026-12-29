@@ -65,7 +65,7 @@ def replaced():
 # Places in the translated code where a function of the host goes first: label, function. It may do part of the work of
 # what follows, and changes the registers accordingly.
 HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects.c
-         (b"L_98477CE0:", b"scene_walk"), (b"L_984755DF:", b"scene_room"),               # vita/host/scene_walk.c
+         (b"L_98477CE0:", b"scene_walk"), (b"L_984755DF:", b"scene_room"), (b"L_984DFD02:", b"ground_parts"),               # vita/host/scene_walk.c
          (b"L_9840C1D2:", b"quiet_ticks"), (b"L_9840C222:", b"quiet_later"),             # vita/host/far_ticks.c
          (b"L_983EA78A:", b"zone_distances"), (b"L_983EB891:", b"level_done"),          # vita/host/fast_load.c
          # vita/host/fast_settings.c

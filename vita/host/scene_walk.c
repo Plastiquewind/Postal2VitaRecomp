@@ -12,6 +12,7 @@
  *
  * With SCENE_WALK_CHECK the translated code does everything again, and what came out is compared. */
 #include "shim.h"
+#include "objects.h"
 #include <arm_neon.h>
 #ifdef P2_SCENE_CHECK_BUILD
 #define SCENE_WALK_CHECK
@@ -160,6 +161,63 @@ void scene_walk_install(void)
 {
     host_replace(0x9822394Au, sees_ball_method);
     host_replace(0x9822B12Cu, sees_box_method);
+}
+
+/* ----------------------------------------------------------- which parts of the ground are in view */
+/* At 984DFD02: the ground's drawing begins to ask for each of its parts (EDI, EBX is the ground) whether its box is in view. Here 16 in a row are asked for
+ * together first, by a box around them all: it is out of view through the same plane as each of them. */
+#define GROUP 16u
+#define GROUPS 1024u
+#define PARTS(ground) MEM32((ground) + 0x119C)
+#define PART_COUNT(ground) MEM32((ground) + 0x11A0)
+static struct { uint32_t ground, list, count, loads; float box[GROUPS][6]; } groups;
+static uint32_t parts_in_view(uint32_t views, uint32_t ground, uint32_t *to, uint32_t *pieces)
+{
+    const uint32_t list = PARTS(ground), count = PART_COUNT(ground);
+    if (groups.ground != ground || groups.list != list || groups.count != count || groups.loads != host_level_loads) {
+        groups.ground = ground; groups.list = list; groups.count = count; groups.loads = host_level_loads;
+        for (uint32_t i = 0; i < count; ++i) {
+            const float *const b = (const float *)GPTR(MEM32(list + 4 * i) + 0x44);
+            float *const all = groups.box[i / GROUP];
+            for (int k = 0; k < 3; ++k) {
+                if (!(i % GROUP) || b[k] < all[k]) all[k] = b[k];
+                if (!(i % GROUP) || b[k + 3] > all[k + 3]) all[k + 3] = b[k + 3];
+            }
+        }
+    }
+    uint32_t seen = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!(i % GROUP) && !sees_box(views, ADDRESS(groups.box[i / GROUP]))) { i += GROUP - 1; continue; }
+        const uint32_t part = MEM32(list + 4 * i);
+        if (!sees_box(views, part + 0x44)) continue;
+        to[seen++] = part;
+        *pieces += MEM32(part + 0x2C);
+    }
+    return seen;
+}
+void ground_parts(void);
+void ground_parts(void)
+{
+    const uint32_t ebp = g_ebp, ground = g_ebx, views = MEM32(ebp + 0x10), count = PART_COUNT(ground);
+#ifdef SCENE_WALK_CHECK
+    static uint32_t mine[GROUPS * GROUP], seen, pieces, runs, wrong, all;
+    if (count > GROUPS * GROUP || MEM32(views) != VOLUMES) return;
+    if (!g_edi) { pieces = 0; seen = parts_in_view(views, ground, mine, &pieces); }
+    if (g_edi == count) {
+        if (MEM32(ebp - 0x2C) != seen || MEM32(ebp - 0x28) != pieces || memcmp(mine, GPTR(MEM32(ebp - 0x1C)), 4 * seen)) ++wrong;
+        all += seen;
+        if (++runs % 50 == 0) host_log("CHECK ground in view: %u times, %u of %u parts the last time, %u in all, %u wrong\n", (unsigned)runs, (unsigned)seen, (unsigned)count, (unsigned)all, (unsigned)wrong);
+    }
+#else
+    if (g_edi || scene_walk_original || count > GROUPS * GROUP || MEM32(views) != VOLUMES || MEM32(MEM32(IS_EDITOR))) return;
+    uint32_t pieces = 0;
+    const uint32_t seen = parts_in_view(views, ground, (uint32_t *)GPTR(MEM32(ebp - 0x1C)), &pieces);
+    MEM32(ebp - 0x2C) = seen;
+    MEM32(ebp - 0x28) = pieces;
+    MEM32(MEM32(0x9885A504u) + 4 * MEM32(0x9885A670u)) += seen;     /* the engine's count of them */
+    g_eax = pieces;                         /* what follows the loop takes it from here */
+    g_edi = count;
+#endif
 }
 
 static inline uint32_t call(uint32_t function, uint32_t object, int count, const uint32_t *arguments, int pops)
