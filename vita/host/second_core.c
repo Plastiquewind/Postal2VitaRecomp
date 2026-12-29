@@ -802,6 +802,12 @@ static void queue_lock(void)
     wake_up();
     g_eax = interface;
 }
+/* At 98B80AF5, in the renderer's Unlock: a loop over everything that it ever loaded, some thousand textures and meshes far apart in memory, to count
+ * for a "stat" page which of them this frame used. The whole Unlock took 2 to 3 ms a frame on the Vita. ESI is the next one: there is none. */
+extern int trees_as_before;                 /* the trial in phases.c */
+void resources_counted(void);
+void resources_counted(void) { if (!trees_as_before) g_esi = 0; }
+
 static void queue_unlock(void)
 {
     if (!second_core_on || in_direct || !ON_MAIN_PROCESSOR) { UNLOCK(); return; }

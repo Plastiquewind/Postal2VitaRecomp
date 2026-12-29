@@ -1,5 +1,7 @@
 /* Three questions that the updates of moving objects ask again and again:
- *   - in which rooms of the level a box is (UModel::BoxLeaves, 98417CF0 with 98417E30),
+ *   - in which rooms of the level a box is (UModel::BoxLeaves, 98417CF0 with 98417E30). What this needs of a node of the level's tree lies in three lines
+ *     of the cache there, and a cloud of particles goes through hundreds of nodes. So the tree is kept a second time, one line a node, without the
+ *     branches that lead to no room, and in the order in which it is walked,
  *   - which volume a place is in (ALevelInfo::GetPhysicsVolume, 983FED90): the volumes of the list are kept together here with their planes,
  *     and are looked at anew every so often. So a volume that moves or changes its rank is known a little later,
  *   - which animation has a name (USkeletalMeshInstance::GetAnimNamed, 98497080): it is remembered, and checked before it is given.
@@ -7,8 +9,9 @@
 #include "shim.h"
 #include "fast_updates.h"
 #include <arm_neon.h>
+#include <malloc.h>
 
-int updates_as_before;                      /* the trial in phases.c */
+int updates_as_before, trees_as_before;     /* the trials in phases.c */
 
 #ifdef P2_SCENE_CHECK_BUILD
 static void compared(int which, int same)
@@ -60,6 +63,80 @@ static void rooms_below(box_rooms *b, uint32_t index)
         index = next;
     }
 }
+
+/* The second tree, for one model at a time: the level that is played. */
+typedef struct { float plane[4]; uint32_t child[2], room[2]; } small_node;
+_Static_assert(sizeof(small_node) == 32, "a line of the cache");
+static struct { uint32_t model, nodes, count, loads, used, missed; float ends[8]; small_node *tree; } small;
+#define WORTH_IT 64u                        /* nodes: models of doors and the like have fewer */
+#define PATIENCE 200u                       /* so many questions about another model, and the tree is made for that one */
+
+/* Copies what leads to rooms and gives its number, or NONE. The numbers go up along the way that is walked first. */
+static uint32_t copy_below(uint32_t nodes, uint32_t index)
+{
+    const uint32_t node = nodes + index * NODE_SIZE, at = small.used++;
+    small_node n;
+    memcpy(n.plane, GPTR(node), sizeof n.plane);
+    for (uint32_t side = 0; side < 2; ++side) {
+        const uint32_t child = MEM32(node + BACK + 4 * side);
+        n.child[side] = child == NONE ? NONE : copy_below(nodes, child);
+        n.room[side] = child == NONE ? MEM32(node + ROOMS + 4 * side) : NONE;
+    }
+    if ((n.child[0] & n.child[1] & n.room[0] & n.room[1]) == NONE) { small.used = at; return NONE; }
+    small.tree[at] = n;
+    return at;
+}
+static int small_ready(uint32_t model)
+{
+    const uint32_t nodes = MEM32(model + NODES), count = MEM32(model + NODE_COUNT);
+    if (count < WORTH_IT) return 0;
+    float ends[8];
+    memcpy(ends, GPTR(nodes), 16);
+    memcpy(ends + 4, GPTR(nodes + (count - 1) * NODE_SIZE), 16);
+    if (small.model == model && small.nodes == nodes && small.count == count && small.loads == host_level_loads && !memcmp(small.ends, ends, sizeof ends)) {
+        small.missed = 0;
+        return small.tree != NULL;
+    }
+    if (small.model && small.loads == host_level_loads && count <= small.count && ++small.missed < PATIENCE) return 0;
+    free(small.tree);
+    small.model = model; small.nodes = nodes; small.count = count; small.loads = host_level_loads; small.used = small.missed = 0;
+    memcpy(small.ends, ends, sizeof ends);
+    small.tree = memalign(32, count * sizeof *small.tree);
+    if (!small.tree) { host_log("rooms: no memory for a tree of %u nodes\n", (unsigned)count); return 0; }
+    copy_below(nodes, 0);
+    host_log("rooms: %u of %u nodes lead to one, %u KB\n", (unsigned)small.used, (unsigned)count, (unsigned)(count * sizeof *small.tree >> 10));
+    return 1;
+}
+static inline void add_room(box_rooms *b, uint32_t room)
+{
+    uint32_t k = 0;
+    while (k < b->count && b->rooms[k] != room) ++k;
+    if (k == b->count && b->count < MOST_ROOMS) b->rooms[b->count++] = room;
+}
+/* The same questions with the same operations as in rooms_below(). */
+static void small_below(box_rooms *b, uint32_t index)
+{
+    for (;;) {
+        const small_node *const n = small.tree + index;
+        const float *const p = n->plane;
+        const float x = __builtin_fabsf(p[0] * b->half[0]), y = __builtin_fabsf(p[1] * b->half[1]), z = __builtin_fabsf(p[2] * b->half[2]);
+        const float reach = (y + x) + z, distance = ((p[1] * b->middle[1] + p[0] * b->middle[0]) + p[2] * b->middle[2]) - p[3];
+        const int in_front = distance > -reach;
+        if (reach > distance) {
+            if (n->child[0] != NONE) {
+                if (!in_front) { index = n->child[0]; continue; }
+                if (n->child[1] != NONE) __builtin_prefetch(small.tree + n->child[1]);
+                small_below(b, n->child[0]);
+            } else if (n->room[0] != NONE) add_room(b, n->room[0]);
+        }
+        if (!in_front) return;
+        if (n->room[1] != NONE) add_room(b, n->room[1]);
+        if (n->child[1] == NONE) return;
+        index = n->child[1];
+    }
+}
+#define ADD_ITEMS 0x9886B130u               /* Engine's import: FArray::Add(how many, size of one) */
+
 /* (the list that is given back, six numbers and whether they are valid), 20 bytes off the stack */
 void __wrap_sub_98417CF0(void)
 {
@@ -71,7 +148,8 @@ void __wrap_sub_98417CF0(void)
     b.count = 0;
     b.nodes = MEM32(model + NODES);
     for (int i = 0; i < 3; ++i) { b.half[i] = (box[i + 3] - box[i]) * 0.5f; b.middle[i] = box[i] + b.half[i]; }
-    if (MEM32(model + NODE_COUNT)) rooms_below(&b, 0);
+    if (!trees_as_before && small_ready(model)) { if (small.used) small_below(&b, 0); }
+    else if (MEM32(model + NODE_COUNT)) rooms_below(&b, 0);
 #ifdef P2_SCENE_CHECK_BUILD
     __real_sub_98417CF0();
     int same = MEM32(list + 4) == b.count;
@@ -83,7 +161,11 @@ void __wrap_sub_98417CF0(void)
 #else
     if (b.count == MOST_ROOMS) { __real_sub_98417CF0(); return; }
     MEM32(list) = MEM32(list + 4) = MEM32(list + 8) = 0;
-    for (uint32_t i = 0; i < b.count; ++i) {
+    if (b.count && !trees_as_before) {
+        g_ecx = list;
+        guest_call(MEM32(ADD_ITEMS), 2, (uint32_t[]){b.count, 4}, 1);
+        memcpy(GPTR(MEM32(list)), b.rooms, 4 * b.count);
+    } else for (uint32_t i = 0; i < b.count; ++i) {
         const uint32_t at = ADDRESS(&b.rooms[i]);
         g_ecx = list;
         guest_call(ADD_ROOM, 1, &at, 1);

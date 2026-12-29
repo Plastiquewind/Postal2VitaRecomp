@@ -82,7 +82,8 @@ HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects
          (b"L_984821F0:", b"colliding_actors"),        # vita/host/line_checks.c
          (b"L_98488D00:", b"radius_actors"),           # vita/host/of_class.c
          (b"L_984B5310:", b"mesh_triangles"), (b"L_984B5341:", b"mesh_corners"),         # vita/host/line_actors.c
-         (b"L_98AF54D2:", b"sound_film"))              # vita/host/sound_actors.c
+         (b"L_98AF54D2:", b"sound_film"),              # vita/host/sound_actors.c
+         (b"L_98B80AF5:", b"resources_counted"))       # vita/host/second_core.c
 
 # The elements of ALAudio.dll's lists: its update of the voices asks for one through these about 70 times a voice. Written out where they are called.
 ELEMENTS = {b"98AF1DF0": b"eax = MEM32(esp) * 0x6Cu + MEM32(ecx); esp += 4;", b"98AF1E00": b"eax = (MEM32(esp) << 6) + MEM32(ecx); esp += 4;",
@@ -218,7 +219,7 @@ def one(job):
     text = x87_locals.apply_x87(protocol_transform.apply_protocol(source.read_bytes(), calls, module), plan)
     text = text.replace(b'#include "functions.h"', b'#include "' + module.encode() + b'/functions.h"', 1)
     for label, function in HOOKS:
-        if module in ("core", "engine", "alaudio"):
+        if module in ("core", "engine", "alaudio", "d3ddrv"):
             text = text.replace(label, label + b" { void " + function + b"(void); RECOMP_PUBLISH(0xFFu); " + function + b"(); RECOMP_RELOAD(0xFFu); }")
     text = write_out(elements(text) if module == "alaudio" else text, slots[module])
     text = remember(without_clock(text, module))

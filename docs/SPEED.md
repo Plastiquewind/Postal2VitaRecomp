@@ -828,6 +828,27 @@ To repeat the survey with passers-by, set `SliderPawnGoal=8` first.
 
 While the settings take turns the game must not wake others to have its 8 again; in run 140 it did, and the street filled up from 46 to 64 people.
 
+## Rooms of a box, and resources counted for nobody (runs 144 and 145, 30 December)
+
+With the fog at 30 m a frame of the fight with the pistol in `suburbs-3` still took 52 to 62 ms (run 144, measuring build). Two parts of it are smaller now:
+
+- **In which rooms of the level a box is** (`UModel::BoxLeaves`). The engine asks this for each thing that moved, and a cloud of particles moves all the time. A node of the level's tree has 144 bytes, and the question needs three
+  lines of the cache from it. `fast_updates.c` keeps a second tree with one line a node, without the branches that lead to no room: 3766 of 5489 nodes, 171 KB in `suburbs-3`.
+- **Counting the resources in use.** At the end of each frame the renderer walked over every texture and mesh that it ever loaded, to count for a debug page which were used. The walk is left out (`resources_counted` in `second_core.c`).
+
+Both together against the way before, in turns of 8 frames within one run (`do trial 16`), mean frame in ms:
+
+| `suburbs-3` | before | now | rounds that were faster |
+|---|---|---|---|
+| quiet street | 30.9 | 29.7 | 5 of 5 |
+| fight with the pistol | 59.0 | 56.5 | 7 of 7 |
+
+The check build asks the original for the rooms too: no different answer in 39,500 questions in `suburbs-3`, 36,000 in `EastMall` and 7,500 in `parade`, with fights in all three. The resources were not compared, as the count goes only to the debug
+page; the levels ran without a fault. Not measured: the two parts one by one, and other levels on the Vita.
+
+What is left of a fight frame is spread thin. The largest parts (run 145): the scene's own work 8 ms, scripts of the update 4.5, the loop over some 275 things that tick 3.3, the list of objects 2.9, pictures and numbers over the scene 2.2, the sound's
+update 2.1, poses 1.9, terrain 1.7. Karma, the engine's physics, is only 0.5. A shot adds 13 to 27 ms to its frame (run 144).
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went
