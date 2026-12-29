@@ -6,6 +6,7 @@
  * an actor is no longer where it was, all are. */
 #include "objects.h"
 #include "sound.h"
+#include "sound_update.h"
 
 #define ACTORS(level) MEM32((level) + 0x2Cu)
 #define COUNT(level) MEM32((level) + 0x30u)
@@ -106,14 +107,27 @@ void __wrap_sub_98AF2D40(void)
 int sound_updates_always;                   /* the trial in phases.c */
 void __real_sub_98AF7B70(void);
 void __wrap_sub_98AF7B70(void);
+static uint64_t last;
+static uint32_t left_out;
+int sound_update_is_next(void) { return sound_updates_always || left_out + 1 >= EVERY_FRAMES || host_ticks_us() - last >= AT_LEAST / 2; }
 void __wrap_sub_98AF7B70(void)
 {
-    static uint64_t last;
-    static uint32_t left_out, in_level, viewport;
+    static uint32_t in_level, viewport;
     const uint64_t now = host_ticks_us();
     if (!sound_updates_always && in_level == host_level_loads && viewport == ARG(0) && ++left_out < EVERY_FRAMES && now - last < AT_LEAST) { g_esp += 8; return; }
     last = now; left_out = 0; in_level = host_level_loads; viewport = ARG(0);
     __real_sub_98AF7B70();
+#ifdef PHASES
+    /* what the two ways of sound_update.c take, for a trial */
+    static uint32_t us[2], most[2], times[2];
+    const uint32_t took = (uint32_t)(host_ticks_us() - now), way = sound_update_as_before != 0;
+    us[way] += took; ++times[way];
+    if (took > most[way]) most[way] = took;
+    if (times[0] + times[1] < 100) return;
+    host_log("SOUND UPDATE new %u us, at most %u, %u times; as before %u, at most %u, %u times\n", (unsigned)(us[0] / (times[0] ? times[0] : 1)), (unsigned)most[0], (unsigned)times[0],
+             (unsigned)(us[1] / (times[1] ? times[1] : 1)), (unsigned)most[1], (unsigned)times[1]);
+    memset(us, 0, sizeof us); memset(most, 0, sizeof most); memset(times, 0, sizeof times);
+#endif
 }
 
 /* Whether the way from a sound to the listener is free (ULevel::IsAudibleAt: the sound's place, the listener's, actor, kind). The game asks for each voice and

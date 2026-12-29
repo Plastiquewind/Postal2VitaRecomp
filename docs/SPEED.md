@@ -849,6 +849,30 @@ page; the levels ran without a fault. Not measured: the two parts one by one, an
 What is left of a fight frame is spread thin. The largest parts (run 145): the scene's own work 8 ms, scripts of the update 4.5, the loop over some 275 things that tick 3.3, the list of objects 2.9, pictures and numbers over the scene 2.2, the sound's
 update 2.1, poses 1.9, terrain 1.7. Karma, the engine's physics, is only 0.5. A shot adds 13 to 27 ms to its frame (run 144).
 
+## The update of the sound (runs 147 to 149, 30 December)
+
+`UALAudioSubsystem::Update` runs in every third frame, or ten times a second. It goes over all objects of the level, some 4,200 in `suburbs-3`, for those that
+have a sound of their own, and then over the voices. `sound_update.c` does both loops. The third processor looks for the objects that sound while the
+game's updates run, so an object that gets its sound within that frame is heard one update later. The voices stay on the game's thread, written by hand.
+Music and voices that fade are left to the original.
+
+On the PC the original did each voice again and the records and the mixer's numbers were compared bit by bit: 21,400 voices in fights in `suburbs-3`, `EastMall`
+and `parade`, with one change of level and one loaded save, none different. In 100 updates of each level no room was missed and no object was late; the PC looks for
+the objects at once, not beside the game, so what the third processor misses was not counted.
+
+On the Vita in `suburbs-3` (run 149), both ways took turns every 8 frames, and the update itself was timed. Rows with 50 updates each, or nearly:
+
+| | new | as before |
+| --- | --- | --- |
+| quiet street, 2 rows | 4.3, 4.4 ms | 6.4, 6.3 ms |
+| shooting, hunted by the police, 7 rows, mean | 6.6 ms | 7.6 ms |
+
+The new way was faster in both quiet rows and in 6 of the 7 others. Over all frames that is 0.7 ms a frame in the quiet street and 0.3 ms in the fight. The time of whole
+frames shows the first only weakly (0.4 ms on average, 4 of 5 rounds) and the second not at all: single rounds of the fight differ by up to 11 ms either way. The player
+looked at the sky in that fight, so its frame times say nothing about a usual one. The fight of run 148 is not used, because a car blew up next to the player.
+
+Fetching the memory of objects ahead with the third processor (run 147) gave nothing that could be measured, and was taken out again.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

@@ -16,6 +16,7 @@
 #include "far_ticks.h"
 #include "fast_updates.h"
 #include "sound_later.h"
+#include "sound_update.h"
 #include <string.h>
 
 #define ACTOR_TICK 0x982276D5u              /* AActor::Tick, things without an update of their own kind */
@@ -148,6 +149,7 @@ static void new_frame(uint32_t of_level, float seconds)
     player = find_player(level);
     player_pawn = MEM32(player + PAWN);
     memcpy(eye, GPTR((player_pawn ? player_pawn : player) + PLACE), sizeof eye);
+    sound_look_ahead(level);
 }
 
 /* Whose place counts for this one: the person that carries it, or whose mind it is. 0: leave it alone. */

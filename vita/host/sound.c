@@ -55,6 +55,11 @@ static source *source_of(uint32_t name)
     error = INVALID_NAME;
     return NULL;
 }
+#ifdef P2_SCENE_CHECK_BUILD
+#include "sound_update.h"
+void sound_source_numbers(uint32_t name, uint32_t numbers[10]) { memset(numbers, 0, 40); if (name - 1 < SOURCES) memcpy(numbers, &sources[name], 40); }
+void sound_source_restore(uint32_t name, const uint32_t numbers[10]) { if (name - 1 < SOURCES) memcpy(&sources[name], numbers, 40); }
+#endif
 static buffer *buffer_of(uint32_t name)
 {
     if (name - 1 < BUFFERS && buffers[name].used) return &buffers[name];
