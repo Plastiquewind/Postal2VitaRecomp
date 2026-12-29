@@ -200,6 +200,14 @@ and loads with the filter for foul language on. What is left of the scripts is s
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It
 stays until the first picture with something in it.
 
+## Icon and LiveArea
+
+`tools/vita_art.py` makes the icon, the picture while the app starts (`pic0.png`) and the background and start gate of the LiveArea page, and
+`tools/vita_build.py` packs them with `vita/livearea/template.xml`. All are composed from the player's copy of the game and Steam's library pictures, and
+stay in `build/art`. With a game in another language than English, put the English `Textures/P2Misc_Full.utx` into `game_pc/english/Textures`: the
+icon's stone is only there. The library pictures come from `game_pc/art`, or else from Steam's cache. If something is missing, the build warns and packs none
+of them. They reach the console only by installing the package, not by replacing `eboot.bin`.
+
 ## Changes to the game's files
 
 `blocks.c` changes a few bytes of `Shell.u` in memory while it is read: no advertisement and web buttons in the main menu, and menus in the

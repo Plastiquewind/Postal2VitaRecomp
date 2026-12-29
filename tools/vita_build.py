@@ -18,6 +18,7 @@ from pathlib import Path
 import difftest as d
 from boot import WRAPPED
 import runtime_header
+import vita_art
 
 SDK = Path(os.environ.get("VITASDK", "C:/vitasdk"))
 # P2_LOOKUP=plain: calls through pointers look their target up each time, without the memory at each call; built in build/vita_plain, to compare.
@@ -188,7 +189,7 @@ def package():
     run([tool / "vita-make-fself.exe", "-c", "-na", OUT / "postal2.velf", OUT / "eboot.bin"])
     run([tool / "vita-mksfoex.exe", "-s", f"TITLE_ID={TITLE}", "-s", f"APP_VER={VERSION}", "-d", "ATTRIBUTE2=12", NAME, OUT / "param.sfo"])
     run([tool / "vita-pack-vpk.exe", "-s", OUT / "param.sfo", "-b", OUT / "eboot.bin", *(["-a", f"{READY}=shaders.bin"] if READY.exists() else []),
-         OUT / "postal2.vpk"])
+         *(part for source, place in vita_art.files() for part in ("-a", f"{source}={place}")), OUT / "postal2.vpk"])
     for name in ("eboot.bin", "postal2.vpk"):
         print(name, (OUT / name).stat().st_size)
 

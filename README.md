@@ -11,6 +11,7 @@ Work in progress, not ready for players. The levels run, with effects, speech an
 | Path | What |
 | --- | --- |
 | `vita/host/` | The host: Windows, Direct3D 8 on GXM, files, memory, controls, and hand-written replacements for slow parts of the engine |
+| `vita/livearea/` | The layout of the app's LiveArea page; `tools/vita_art.py` makes its pictures from the player's copy |
 | `vita/tests/` | The same game as a Linux program for ARM, run under QEMU to test without a console |
 | `tools/` | Translating, tuning, building, testing, and working with a Vita over Wi-Fi |
 | `config/modules.json` | The game's files that are translated, pinned by SHA-256 |
