@@ -289,6 +289,117 @@ static void compare(uint32_t actor)
 }
 #endif
 
+/* The search through all actors only reads, and the game waits for it. So the other two processors, idle during an update, help: 46 ms for one alone. */
+#ifndef P2_SCENE_CHECK_BUILD
+#define JOBS 16384u
+#define HITS 4096u
+static struct { uint32_t actor; int32_t plan; } jobs[JOBS];
+static volatile uint32_t job_count, next_job, all_there, hit_count, at_work;
+static struct { uint32_t at, kind; } hits[HITS];
+static void look(int32_t p, uint32_t base)
+{
+    for (; p >= 0; p = plans[p].inherited) {
+        const reference *r = references + plans[p].first, *end = r + plans[p].count;
+        for (; r < end; ++r) {
+            const uint32_t at = base + r->at, held = MEM32(at);
+            if (!held) continue;
+            if (r->kind == LIST) {
+                const int32_t n = (int32_t)MEM32(at + 4);
+                for (int32_t i = 0; i < n; ++i) look(r->inner, held + (uint32_t)i * r->stride);
+            } else if (dead_actors_has(held)) {
+                const uint32_t h = __atomic_fetch_add(&hit_count, 1, __ATOMIC_RELAXED);
+                if (h < HITS) { hits[h].at = at; hits[h].kind = r->kind; }
+            }
+        }
+    }
+}
+static void work(void)
+{
+    for (;;) {
+        const uint32_t whole = __atomic_load_n(&all_there, __ATOMIC_ACQUIRE), count = __atomic_load_n(&job_count, __ATOMIC_ACQUIRE);
+        uint32_t from = __atomic_load_n(&next_job, __ATOMIC_RELAXED);
+        if (from >= count) { if (whole) return; continue; }
+        const uint32_t to = from + 16 < count ? from + 16 : count;
+        if (!__atomic_compare_exchange_n(&next_job, &from, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
+        for (uint32_t i = from; i < to; ++i) look(jobs[i].plan, jobs[i].actor);
+    }
+}
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+static SceUID start = -1;
+static int helper(SceSize size, void *arguments)
+{
+    (void)size; (void)arguments;
+    for (;;) {
+        if (sceKernelWaitSema(start, 1, NULL) < 0) { sceKernelDelayThread(10000); continue; }
+        work();
+        __atomic_sub_fetch(&at_work, 1, __ATOMIC_ACQ_REL);
+    }
+    return 0;
+}
+static uint32_t call_helpers(void)
+{
+    static uint32_t helpers, tried;
+    if (!tried++) {
+        start = sceKernelCreateSema("dead actors", 0, 0, 2, NULL);
+        for (int i = 1; start >= 0 && i < 3; ++i) {
+            const SceUID id = sceKernelCreateThread("dead actors", helper, 0x10000100, 0x10000, 0, i == 1 ? SCE_KERNEL_CPU_MASK_USER_1 : SCE_KERNEL_CPU_MASK_USER_2, NULL);
+            if (id >= 0 && sceKernelStartThread(id, 0, NULL) >= 0) ++helpers;
+        }
+    }
+    if (!helpers) return 0;
+    __atomic_store_n(&at_work, helpers, __ATOMIC_RELEASE);
+    sceKernelSignalSema(start, (int)helpers);
+    return helpers;
+}
+static void wait_a_little(void) { sceKernelDelayThread(50); }
+#else
+static uint32_t call_helpers(void) { return 0; }
+static void wait_a_little(void) {}
+#endif
+/* 0: nothing was changed, and it has to be done one by one. */
+static int together(uint32_t level)
+{
+    const uint32_t list = MEM32(level + ACTORS), count = MEM32(level + ACTORS + 4);
+    if (count > JOBS || !dead_actors_collect(level)) return 0;
+    uint32_t n = 0;
+    job_count = next_job = all_there = hit_count = 0;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    call_helpers();
+    int known_all = 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t actor = MEM32(list + 4 * i);
+        if (i + 6 < count) __builtin_prefetch(GPTR(MEM32(list + 4 * (i + 6)) + 0x24));
+        if (!actor) continue;
+        const int32_t p = plan_of(CLASS(actor));
+        if (p < 0) { known_all = 0; continue; }
+        jobs[n].actor = actor; jobs[n].plan = p;
+        ++n;
+        if (!(n & 15)) __atomic_store_n(&job_count, n, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&job_count, n, __ATOMIC_RELEASE);
+    __atomic_store_n(&all_there, 1, __ATOMIC_RELEASE);
+    work();
+    while (__atomic_load_n(&at_work, __ATOMIC_ACQUIRE)) wait_a_little();
+#ifdef PHASES                                /* the first few times once more by one alone */
+    static uint32_t times;
+    if (times++ < 4) {
+        const uint32_t found = hit_count;
+        hit_count = 0;
+        for (uint32_t i = 0; i < n; ++i) look(jobs[i].plan, jobs[i].actor);
+        host_log("dead actors: %u looked at together, %u references; alone %u%s\n", (unsigned)n, (unsigned)found, (unsigned)hit_count, found == hit_count ? "" : " WRONG");
+    }
+#endif
+    if (hit_count > HITS) return 0;
+    for (uint32_t i = 0; i < hit_count; ++i) if (MEM32(hits[i].at)) clear_one(hits[i].at, hits[i].kind);
+    if (!known_all) for (uint32_t i = 0; i < count; ++i) { const uint32_t actor = MEM32(MEM32(level + ACTORS) + 4 * i); if (actor && plan_of(CLASS(actor)) < 0) original_for(actor); }
+    return 1;
+}
+#else
+static int together(uint32_t level) { (void)level; return 0; }
+#endif
+
+extern int fights_as_before;                /* line_checks.c */
 void __wrap_sub_983FD680(void)
 {
     const uint32_t level = g_ecx, now = MEM32(g_esp + 4);
@@ -297,8 +408,8 @@ void __wrap_sub_983FD680(void)
     uint32_t count = 0;
     for (uint32_t a = MEM32(level + DELETED_LIST); a && count < ENOUGH; a = MEM32(a + NEXT_DELETED)) ++count;
     if (count && (now || count == ENOUGH)) {
-        const int mine = dead_actors_collect(level);
-        for (uint32_t i = 0; i < MEM32(level + ACTORS + 4); ++i) {
+        const int done = !fights_as_before && together(level), mine = done || dead_actors_collect(level);
+        for (uint32_t i = 0; !done && i < MEM32(level + ACTORS + 4); ++i) {
             const uint32_t *list = (const uint32_t *)GPTR(MEM32(level + ACTORS)), actor = list[i];
             if (!actor) continue;
 #ifdef P2_SCENE_CHECK_BUILD

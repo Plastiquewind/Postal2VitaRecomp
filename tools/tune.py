@@ -76,6 +76,9 @@ HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects
          # vita/host/fast_ground.c
          (b"L_984EB284:", b"ground_average"), (b"L_984EB402:", b"ground_mip"), (b"L_984E4F30:", b"ground_vertices"),
          (b"L_984D9B79:", b"ground_sector_vertices"), (b"L_984D9FB1:", b"ground_pass"), (b"L_984DA2A0:", b"ground_all"),
+         (b"L_984821F0:", b"colliding_actors"),        # vita/host/line_checks.c
+         (b"L_98488D00:", b"radius_actors"),           # vita/host/of_class.c
+         (b"L_984B5310:", b"mesh_triangles"), (b"L_984B5341:", b"mesh_corners"),         # vita/host/line_actors.c
          (b"L_98AF54D2:", b"sound_film"))              # vita/host/sound_actors.c
 
 # The elements of ALAudio.dll's lists: its update of the voices asks for one through these about 70 times a voice. Written out where they are called.

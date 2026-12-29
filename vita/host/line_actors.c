@@ -223,3 +223,24 @@ void __wrap_sub_984B71B0(void)
     g_esp = esp + 4 + 0x34;
 #endif
 }
+
+/* The table of a mesh's triangles and corners, for lines with extent (984B5280; the engine's cache keeps it for a while). The original marks each entry as empty, one or two words in
+ * 24 or 16 bytes, and each waits for memory. All at once is much faster; what else is in an entry is only read once it is filled. ESI is the table, EDX the entry that
+ * comes next. */
+extern int fights_as_before;                /* line_checks.c */
+void mesh_triangles(void);
+void mesh_triangles(void)
+{
+    const uint32_t count = MEM32(MEM32(g_esi + 4) + 0x108);
+    if (g_edx || fights_as_before || (int32_t)count <= 0) return;
+    memset(GPTR(MEM32(g_esi + 0x8C)), 0, 24 * count);
+    g_edx = count;
+}
+void mesh_corners(void);
+void mesh_corners(void)
+{
+    const uint32_t count = MEM32(MEM32(g_esi + 4) + 0x68);
+    if (g_edx || fights_as_before || (int32_t)count <= 0) return;
+    memset(GPTR(MEM32(g_esi + 0x90)), 0, 16 * count);
+    g_edx = count;
+}

@@ -5,4 +5,5 @@
 int dead_actors_collect(uint32_t level);    /* 0: the list is not as expected */
 int dead_actors_has(uint32_t actor);        /* of those collected last */
 extern int dead_actors_original;
+extern uint32_t dead_actors_freed;          /* stale_links.c: how often dead actors were freed */
 #endif

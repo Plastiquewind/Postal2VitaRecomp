@@ -659,6 +659,28 @@ Both clocks in turns within one run, means of 150 frames, ms a frame:
 
 The second street view has one mean at 444 MHz left; after that the user took over. The gain was between nothing and 15 %, as waiting for main memory does not get shorter. Not measured: heat and battery over a longer time, and fights.
 
+## Fights again (runs 96 to 98)
+
+`python tools/vita_fight.py` and the trial `do trial 10`. What made single frames of a fight long, and what was done:
+
+| what | before | now |
+|---|---|---|
+| clean-up of dead actors, the search for links left behind (`stale_links.c`) | 48 ms | not done: the table in `near_actors.c` knows who has left; only if it is not whole, or still holds one of the dead |
+| the same, references in all actors (`dead_actors.c`) | 46 ms | about 15: the other two processors help while the game waits, as this only reads |
+| looking for a way to run: 57 checks of a place, `MultiPointCheck` (`line_checks.c`) | 24 ms | under 2 a frame: it asked all 256 possible zones for terrain, now only those that there are |
+| the table of a mesh's triangles, for lines with extent (`line_actors.c`) | 45 to 84 ms in the slowest frames | at most 12 (one fight) |
+| the script's `RadiusActors`, for a device that hardly any level has (`of_class.c`) | 2.6 ms a call | 0.6 |
+| the script's `CollidingActors` (`line_checks.c`, `near_actors.c`) | sorts and returns some 380 things of which it wants the people | only those of the wanted class |
+| a stick that rests at zero (`of_class.c`) | told to all scripts each frame, 0.13 ms each time | told once |
+
+In turns within one fight (run 98, 19 rounds of 60 frames each way, all seven together): 66.4 ms a frame on average, as before 69.0; faster in all 19. Two earlier fights with part of the changes: 67.9 against 70.4 and 75.8 against 78.1.
+As the turns last 8 frames, this shows the average and not the rare long frames, which the table above is about. The 15 ms are the 60 measured less the 46 of the comparison that the measuring build adds.
+
+Checked on the PC in fights with `LINE_CHECK_CHECK` and `P2_SCENE_CHECK_BUILD`: 0 wrong, but there were few checks of places (some 50 a run). That the three processors find the same references as one alone was
+compared on the Vita: four times, the same.
+
+Left over in the slowest frames: a shot itself (30 to 60 ms: scripts of everybody near), and a sound that is loaded when it is first heard (10 to 54 ms).
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

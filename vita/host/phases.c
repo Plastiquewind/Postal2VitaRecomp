@@ -9,7 +9,7 @@
  * shows what the clock itself costs. "give Inventory.PistolWeapon" puts a weapon in the player's hand, "do SwitchWeapon 2"
  * is a line for the console; "do ownstrip 1" leaves the strip of weapons to the game (weapon_strip.c).
  * "do trial 1": the new ways, the strip as the game does it, and calls without memory (cpu.c) take turns every 8 frames; the log has the mean frame of each. "do trial 2": the same for scene_walk.c, "do trial 3" for drawn_objects.c,
- * "do trial 4" with sound and without, "do trial 5" with kept answers whether a sound is heard (sound_actors.c) and without, "do trial 6" with fewer updates of sound and all, "do trial 7" with fewer updates of people and as before, "do trial 8" with scripts done by hand and as before, "do trial 9" with the list of objects. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
+ * "do trial 4" with sound and without, "do trial 5" with kept answers whether a sound is heard (sound_actors.c) and without, "do trial 6" with fewer updates of sound and all, "do trial 7" with fewer updates of people and as before, "do trial 8" with scripts done by hand and as before, "do trial 9" with the list of objects, "do trial 10" with what makes fights slow. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
 #include "shim.h"
 #include "objects.h"
 #include "far_ticks.h"
@@ -51,6 +51,9 @@ int phases_go(const char *text)
 #undef __wrap_sub_983A6E80
 #undef __wrap_sub_98406250
 #undef __wrap_sub_98AF7B70
+#undef __wrap_sub_984010B0
+#undef __wrap_sub_983A7FB0
+#undef __wrap_sub_983A88C0
 #undef __wrap_sub_98476FF0
 
 #define FNAME_NEW 0x98002653u                   /* FName::FName(text, how) */
@@ -105,7 +108,7 @@ void phases_give(const char *class)
 }
 
 #ifdef PHASES
-extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
+extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
 /* A line for the game's console, as "SwitchWeapon 2". */
@@ -172,7 +175,6 @@ void phases_install(void) {}
     X(sub_9849C570, "line: skeletal mesh") \
     X(sub_984F2980, "line: model") \
     X(sub_98451000, "line: cylinder") \
-    X(sub_984010B0, "MultiPointCheck") \
     X(sub_983A69F0, "encroachment check") \
     X(sub_9847A4C0, "findPathToward") \
     X(sub_983CC370, "LineOfSightTo") \
@@ -182,6 +184,9 @@ void phases_install(void) {}
     X(sub_983B85E0, "AActor::ProcessEvent") \
     X(sub_984807B0, "AActor::ProcessState") \
     X(sub_98402B10, "SpawnActor") \
+    X(sub_984B5280, "mesh: table") \
+    X(sub_984B4850, "scene: planes of a triangle") \
+    X(sub_984B6380, "scene: mesh, part of its tree") \
     X(sub_98A85360, "WindowsViewport::Lock") \
     X(sub_98A874A0, "WindowsViewport::Unlock") \
     X(sub_983C1DC0, "Viewport::Lock") \
@@ -231,7 +236,10 @@ void phases_install(void) {}
     X(sub_98459420, "drawn object, made") \
     X(sub_98406250, "sound, heard or not") \
     X(sub_98AF7B70, "sound, update") \
-    X(sub_98476FF0, "scene: 76FF0")
+    X(sub_98476FF0, "scene: 76FF0") \
+    X(sub_984010B0, "MultiPointCheck") \
+    X(sub_983A7FB0, "hash: in") \
+    X(sub_983A88C0, "hash: out")
 
 #define COUNT_ONE(fn, name) +1
 enum { LISTED = 0 LIST(COUNT_ONE), PARTS = LISTED OWN(COUNT_ONE) };
@@ -383,6 +391,7 @@ void phases_place(const char *text)
     place_waits = 1;
 }
 
+extern uint32_t key_events[8];              /* of_class.c */
 static void report(void)
 {
     const uint32_t n = frames, all = (uint32_t)((host_ticks_us() - since) / n);
@@ -407,6 +416,8 @@ static void report(void)
     }
     if (on) script_report(n);
     frame_report();
+    host_log("  key events by action: %u %u %u %u %u\n", (unsigned)(key_events[0] / n), (unsigned)(key_events[1] / n), (unsigned)(key_events[2] / n), (unsigned)(key_events[3] / n), (unsigned)(key_events[4] / n));
+    memset(key_events, 0, sizeof key_events);
     if (on) host_log("  timed calls a frame: %u\n", (unsigned)(calls / n));
 }
 
@@ -420,12 +431,12 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else scene_objects_as_before = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else fights_as_before = next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);

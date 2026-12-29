@@ -212,6 +212,104 @@ void __wrap_sub_984003C0(void)
 #endif
 }
 
+/* ------------------------------------------------------------ what is at a place */
+/* ULevel::MultiPointCheck (984010B0): (memory, place, extent, more flags, level info, actors too, only the world, one answer is enough). It too asked for all 256 zones, some
+ * 0.4 ms a check on the Vita, and somebody who looks for a way to run makes fifty or more at once. */
+#define TERRAIN_POINT_CHECK 0x9822B7B2u     /* ATerrainInfo::PointCheck(result, place, extent, 0) */
+#define DRAWS_POINTS 0x1011Cu               /* level: a switch for drawing the checked boxes */
+void __real_sub_984010B0(void);
+void __wrap_sub_984010B0(void);
+int fights_as_before;                       /* the trial in phases.c */
+
+static uint32_t kept_answer(uint32_t memory, answer *a, uint32_t next, uint32_t actor)
+{
+    a->next = next; a->actor = actor;
+    g_ecx = memory;
+    const uint32_t to = guest_call(MEM32(PUSH_BYTES), 2, (uint32_t[]){sizeof *a, 8}, 1);
+    memcpy(GPTR(to), a, sizeof *a);
+    return to;
+}
+static uint32_t check_place(uint32_t level, const uint32_t *arguments)
+{
+    const uint32_t memory = arguments[0], info = arguments[8], single = arguments[11];
+    uint32_t list = 0;
+    answer a;
+    if (info) {
+        const uint32_t model = MEM32(MEM32(info + 0x84) + MODEL);
+        uint32_t to_check[9] = {ADDRESS(&a), 0};
+        prepare(&a);
+        a.time = 1.0f;
+        memcpy(to_check + 2, arguments + 1, 24);
+        to_check[8] = 0;
+        g_ecx = model;
+        if (!guest_call(MEM32(MEM32(model) + 0x68), 9, to_check, 1)) {
+            list = kept_answer(memory, &a, 0, info);
+            if (single) return list;
+        }
+    }
+    const uint32_t model = MEM32(level + MODEL), settings = MEM32(MEM32(level + ACTORS));
+    const uint32_t count = MEM8(settings + ZONE_FLAGS) & HAS_TERRAIN ? MOST : MEM32(model + ZONE_COUNT);
+    for (uint32_t i = 0; i < count && i < MOST; ++i) {
+        uint32_t zone = MEM32(model + ZONES + i * ZONE_SIZE);
+        if (!zone) zone = settings;
+        if (!(MEM8(zone + ZONE_FLAGS) & HAS_TERRAIN)) continue;
+        for (int32_t j = 0; j < (int32_t)MEM32(zone + TERRAINS + 4); ++j) {
+            const uint32_t terrain = MEM32(MEM32(zone + TERRAINS) + 4 * (uint32_t)j);
+            uint32_t to_check[8] = {ADDRESS(&a)}, region[3], where[5] = {ADDRESS(region), settings};
+            prepare(&a);
+            a.time = 1.0f;
+            memcpy(to_check + 1, arguments + 1, 24);
+            to_check[7] = 0;
+            g_ecx = terrain;
+            if (!guest_call(TERRAIN_POINT_CHECK, 8, to_check, 1)) continue;
+            memcpy(where + 2, a.place, 12);
+            g_ecx = model;
+            guest_call(POINT_REGION, 5, where, 1);
+            if (region[0] != zone) continue;
+            list = kept_answer(memory, &a, list, terrain);
+            if (single) return list;
+        }
+    }
+    const uint32_t hash = MEM32(level + HASH);
+    if (arguments[9] && hash) {
+        uint32_t to_check[10] = {memory};
+        memcpy(to_check + 1, arguments + 1, 24);
+        to_check[7] = arguments[10] ? 0x86 : 0x9F;
+        to_check[8] = arguments[7];
+        to_check[9] = single;
+        g_ecx = hash;
+        list = guest_call(MEM32(MEM32(hash) + 0x14), 10, to_check, 1);
+    }
+    return list;
+}
+void __wrap_sub_984010B0(void)
+{
+    const uint32_t level = g_ecx, esp = g_esp + 4 + 0x30;
+    uint32_t arguments[12];
+    if (fights_as_before || MEM32(level + DRAWS_POINTS)) { __real_sub_984010B0(); return; }
+    memcpy(arguments, GPTR(g_esp + 4), sizeof arguments);
+#ifdef LINE_CHECK_CHECK
+    static uint32_t runs, bad, hits;
+    static answer mine[64];
+    uint32_t n = 0, k = 0;
+    for (uint32_t a = check_place(level, arguments); a && n < 64; a = MEM32(a)) memcpy(mine + n++, GPTR(a), sizeof *mine);
+    g_ecx = level;
+    __real_sub_984010B0();
+    uint32_t b = g_eax;
+    for (; b && k < n && !memcmp(&mine[k].actor, GPTR(b + 4), sizeof *mine - 4); b = MEM32(b)) ++k;
+    hits += n;
+    if ((b || k != n) && n < 64 && ++bad < 10) {
+        host_log("LINE POINT: %u answers, differs at %u\n", (unsigned)n, (unsigned)k);
+        if (b && k < n) for (int w = 1; w < 12; ++w) if (((uint32_t *)(mine + k))[w] != MEM32(b + 4 * w)) host_log("  word %d: %08X, not %08X\n", w, (unsigned)((uint32_t *)(mine + k))[w], (unsigned)MEM32(b + 4 * w));
+    }
+    if (++runs % 50 == 0) host_log("LINE CHECK POINT: %u compared, %u answers, %u wrong\n", (unsigned)runs, (unsigned)hits, (unsigned)bad);
+#else
+    g_eax = check_place(level, arguments);
+    g_esp = esp;
+#endif
+    (void)esp;
+}
+
 /* ------------------------------------------------------------ a model's tree */
 typedef struct { float plane[4]; uint32_t before[10]; int32_t child[2]; uint32_t between[11]; uint8_t zones[2], corners, flags; uint32_t after[8]; } node;
 _Static_assert(sizeof(node) == 0x90 && __builtin_offsetof(node, child) == 0x38 && __builtin_offsetof(node, corners) == 0x6E, "FBspNode");
@@ -419,7 +517,7 @@ static uint32_t answered(uint32_t actor, uint32_t next)
     MEM32(a) = next;
     return a;
 }
-static uint32_t near_ones(uint32_t hash, point p, float radius)
+static uint32_t near_ones(uint32_t hash, point p, float radius, uint32_t class)
 {
     const int32_t x0 = cell(p.x - radius), y0 = cell(p.y - radius), z0 = cell(p.z - radius);
     const int32_t x1 = cell(p.x + radius), y1 = cell(p.y + radius), z1 = cell(p.z + radius);
@@ -431,9 +529,17 @@ static uint32_t near_ones(uint32_t hash, point p, float radius)
         static uint32_t actors[16384];
         const float place[3] = {p.x, p.y, p.z};
         const int32_t from[3] = {x0, y0, z0}, to[3] = {x1, y1, z1};
-        const int n = near_actors_search(hash, place, radius, from, to, actors);
+        const int n = near_actors_search(hash, place, radius, from, to, actors, class);
         if (n >= 0) {
-            for (int i = 0; i < n; ++i) found = answered(actors[i], found);
+            if (!n) return 0;
+            /* room for all at once */
+            g_ecx = MEM32(MEMORY_FOR_ALL);
+            const uint32_t room = guest_call(MEM32(PUSH_BYTES), 2, (uint32_t[]){48u * (uint32_t)n, 8}, 1);
+            for (int i = 0; i < n; ++i) {
+                const uint32_t a = room + 48u * (uint32_t)i;
+                MEM32(a) = found; MEM32(a + 4) = actors[i]; MEM32(a + 0x2C) = 0;
+                found = a;
+            }
             return found;
         }
     }
@@ -457,8 +563,24 @@ static uint32_t near_ones(uint32_t hash, point p, float radius)
     return found;
 }
 
+/* The script's CollidingActors(class, actor, radius, place) wants one class only, mostly people, and gets hundreds of things to pass over. tools/tune.py puts this at the
+ * head of that function (984821F0); its class stands at a known place of its frame when it makes the search. */
+#define FRAME_CLASS 0x2Cu                   /* below the stack at the function's start */
+#define FRAME_SEARCH (4u + 0x50u + 12u + 24u + 4u)
+#define ANY_ACTOR 0x986D4938u               /* the class AActor */
+static uint32_t searching;                  /* the stack at its start */
+void colliding_actors(void);
+void colliding_actors(void) { searching = g_esp; }
+static uint32_t class_wanted(void)
+{
+    if (!searching || searching - g_esp != FRAME_SEARCH || fights_as_before) return 0;
+    const uint32_t class = MEM32(searching - FRAME_CLASS);
+    searching = 0;
+    return class == ANY_ACTOR ? 0 : class;
+}
 void __wrap_sub_983A7C60(void)
 {
+    const uint32_t class = class_wanted();
     const uint32_t hash = g_ecx, esp = g_esp + 4 + 0x18;
     point p;
     memcpy(&p, GPTR(g_esp + 8), 12);
@@ -466,16 +588,24 @@ void __wrap_sub_983A7C60(void)
 #ifdef LINE_CHECK_CHECK
     static uint32_t mine[4096];
     uint32_t n = 0;
-    for (uint32_t a = near_ones(hash, p, radius); a && n < 4096; a = MEM32(a)) mine[n++] = MEM32(a + 4);
+    for (uint32_t a = near_ones(hash, p, radius, class); a && n < 4096; a = MEM32(a)) mine[n++] = MEM32(a + 4);
     g_ecx = hash;
     __real_sub_983A7C60();
     uint32_t k = 0, a = g_eax;
-    for (; a && k < n && mine[k] == MEM32(a + 4); a = MEM32(a)) ++k;
+    static uint32_t of_class;
+    of_class += class != 0;
+    for (; a; a = MEM32(a)) {
+        uint32_t c = MEM32(MEM32(a + 4) + 0x24);
+        while (class && c && c != class) c = MEM32(c + 0x28);
+        if (class && !c && !(k < n && mine[k] == MEM32(a + 4))) continue;       /* the original's caller passes over it */
+        if (k < n && mine[k] == MEM32(a + 4)) ++k; else break;
+    }
+    if (of_class && !(of_class & 15) && class) host_log("LINE CHECK NEAR: %u for one class\n", (unsigned)of_class);
     static uint32_t told;
     if (told++ < 4) host_log("LINE NEAR radius %.0f, %u found\n", (double)radius, (unsigned)n);
     verdict(3, !a && k == n && g_esp == esp);
 #else
-    g_eax = near_ones(hash, p, radius);
+    g_eax = near_ones(hash, p, radius, class);
     g_esp = esp;
 #endif
 }

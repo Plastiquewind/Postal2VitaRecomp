@@ -7,6 +7,7 @@
 #include "objects.h"
 #include "far_ticks.h"
 #include "dead_actors.h"
+#include "near_actors.h"
 
 #define CLEANUP 0x982216D1u                 /* ULevel::CleanupDestroyed(now): without the word only if there are 128 */
 void sub_983FD680(void);                    /* where it jumps to */
@@ -40,13 +41,28 @@ static void take_out(uint32_t search)
     }
 }
 
+/* The table in near_actors.c sees every actor enter and leave, and takes out what one leaves behind. Going through all lists takes 48 ms on the Vita, so it is
+ * done only if the table is not whole or still holds one of the dead. */
+static int all_left(uint32_t search, uint32_t level)
+{
+#ifndef P2_SCENE_CHECK_BUILD                 /* there the search goes on, and would name what the table missed */
+    if (!near_actors_knows(search)) return 0;
+    for (uint32_t a = MEM32(level + DELETED_LIST); a; a = MEM32(a + NEXT_DELETED)) if (near_actors_has(search, a)) return 0;
+    return 1;
+#else
+    (void)search; (void)level;
+    return 0;
+#endif
+}
+uint32_t dead_actors_freed;                 /* how often */
 static void cleanup(void)
 {
     const uint32_t level = g_ecx, now = MEM32(g_esp + 4), search = MEM32(level + SEARCH);
     uint32_t count = 0;
     for (uint32_t a = MEM32(level + DELETED_LIST); a && count < 128; a = MEM32(a + NEXT_DELETED)) ++count;
-    if (count && (now || count >= 128) && !MEM32(MEM32(EDITOR_OR_BUSY)) && search && MEM32(search) == SEARCH_KIND && dead_actors_collect(level)) take_out(search);
+    if (count && (now || count >= 128) && !MEM32(MEM32(EDITOR_OR_BUSY)) && search && MEM32(search) == SEARCH_KIND && !all_left(search, level) && dead_actors_collect(level)) take_out(search);
     sub_983FD680();
+    ++dead_actors_freed;
 }
 
 void stale_links_install(void)

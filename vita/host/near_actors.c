@@ -31,7 +31,7 @@ typedef struct { int16_t from[3], to[3]; uint32_t entered; } cells;     /* cells
 typedef struct {
     uint32_t search, count, broken;
     float x[MOST], y[MOST], z[MOST];
-    uint32_t actor[MOST];
+    uint32_t actor[MOST], class[MOST];
     cells at[MOST];
     uint16_t slot[SLOTS];                   /* by actor: place in the table + 1 */
 } table;
@@ -63,7 +63,7 @@ static void forget(table *t, uint32_t slot)
     const uint32_t n = t->slot[slot] - 1u, last = --t->count;
     if (n != last) {
         t->slot[slot_of(t, t->actor[last])] = (uint16_t)(n + 1);
-        t->x[n] = t->x[last]; t->y[n] = t->y[last]; t->z[n] = t->z[last]; t->actor[n] = t->actor[last]; t->at[n] = t->at[last];
+        t->x[n] = t->x[last]; t->y[n] = t->y[last]; t->z[n] = t->z[last]; t->actor[n] = t->actor[last]; t->class[n] = t->class[last]; t->at[n] = t->at[last];
         /* the actor's own slot still names n, whose actor is another now: it goes below */
     }
     for (uint32_t hole = slot, i = slot;;) {        /* those that were pushed on move up */
@@ -99,6 +99,7 @@ void __wrap_sub_983A7FB0(void)
     }
     const uint32_t n = t->slot[slot] - 1u;
     t->actor[n] = actor;
+    t->class[n] = CLASS(actor);
     t->x[n] = MEMF(actor + ACTOR_PLACE); t->y[n] = MEMF(actor + ACTOR_PLACE + 4); t->z[n] = MEMF(actor + ACTOR_PLACE + 8);
     t->at[n] = (cells){{(int16_t)c[0], (int16_t)c[2], (int16_t)c[4]}, {(int16_t)c[1], (int16_t)c[3], (int16_t)c[5]}, ++entries};
 }
@@ -149,7 +150,19 @@ static int earlier(const void *a, const void *b)
     if (p->place != q->place) return p->place < q->place ? -1 : 1;
     return p->later < q->later ? -1 : p->later > q->later;
 }
-int near_actors_search(uint32_t search, const float place[3], float radius, const int32_t from[3], const int32_t to[3], uint32_t *actors)
+/* Whether a class is `wanted` or comes from it. A level has some hundred classes. */
+static int comes_from(uint32_t class, uint32_t wanted)
+{
+    static struct { uint32_t class, wanted, loads, yes; } known[256];
+    const uint32_t at = ((class ^ wanted * 31u) * 0x9E3779B1u) >> 24;
+    if (known[at].class != class || known[at].wanted != wanted || known[at].loads != host_level_loads) {
+        uint32_t c = class;
+        while (c && c != wanted) c = MEM32(c + 0x28);
+        known[at].class = class; known[at].wanted = wanted; known[at].loads = host_level_loads; known[at].yes = c != 0;
+    }
+    return (int)known[at].yes;
+}
+int near_actors_search(uint32_t search, const float place[3], float radius, const int32_t from[3], const int32_t to[3], uint32_t *actors, uint32_t class)
 {
     const table *t = table_of(search, 0);
     if (!t || t->broken) return -1;
@@ -167,6 +180,7 @@ int near_actors_search(uint32_t search, const float place[3], float radius, cons
         for (uint32_t k = 0; k < end - i; ++k) near |= (uint32_t)(most > d[k]) << k;
         for (; near; near &= near - 1) {
             const uint32_t at = i + (uint32_t)__builtin_ctz(near);
+            if (class && !comes_from(t->class[at], class)) continue;
             const cells *c = &t->at[at];
             uint64_t key = 0;
             int apart = 0;
@@ -183,3 +197,6 @@ int near_actors_search(uint32_t search, const float place[3], float radius, cons
     for (uint32_t i = 0; i < n; ++i) actors[i] = found[i].actor;
     return (int)n;
 }
+
+int near_actors_knows(uint32_t search) { const table *t = table_of(search, 0); return t && !t->broken; }
+int near_actors_has(uint32_t search, uint32_t actor) { const table *t = table_of(search, 0); return t && t->slot[slot_of(t, actor)]; }
