@@ -735,6 +735,26 @@ top (`AWWrapHUD.PostRender`) 6.2 ms, particles 3.6 ms, `DudePlayer.Fire` 2.7 ms 
 The check build compared the answers with the original in `suburbs-3`, `parade`, `EastMall` and `suburbs-1`, with fights in the first three: none wrong. With `FAR_TICKS_CHECK` the objects
 were given all of their time; in `EastMall` one was once 0.17 s off, which happens with the old rules as well. Not measured: how much each part of this brings alone.
 
+## Shots (runs 107 to 111)
+
+The measuring build writes the frame of a shot as a tree of scripts and engine functions (`SHOT` lines, `phases.c`). In run 107 `DudePlayer.Fire` took 24 ms on average (101 shots in
+`suburbs-3`), and 27 to 76 ms in the slowest of each report. Two things were cut:
+
+- **Sounds heard for the first time** were read from the card while the game waited, 6 to 12 ms each. Now only the head of the file and what follows the samples are read at once; a thread on the
+  third core reads the samples in pieces of 16 KB, and the sound begins when they are there (`sound_later.c`, `files.c`). A sound that is only asked for its length is not kept. What is left
+  for the game was 4 to 6 ms, once 17 ms, for the sounds in the slowest shots. The thread took some 10 to 30 ms a sound, once 271 ms: that sound came as much later.
+- **The search for zombies** (`ZombiePerimeterCheck`), done by everybody who hears a shot, looked along a line to each person near, about 2.2 ms each for 3 to 7 people a shot. Now only zombies are looked at,
+  and if there are none, the next one who asks in the same frame gets the same answer (`shots.c`): about 0.4 ms each.
+
+In run 110 `DudePlayer.Fire` took 18 ms on average (91 shots), and 23 to 59 ms in the slowest. These are different fights, so the numbers of single shots cannot be compared. With the
+old and new way in turns every 8 frames (`do trial 14`, run 108, before the pieces of 16 KB) whole frames of a fight took 59.5 instead of 60.6 ms; 18 of 21 rounds were faster.
+
+The highest peaks are still there: a shot that kills takes 60 to 85 ms. `P2Pawn.Died` was 65 ms of one in run 109: half of it the weapons and things that fall
+(`P2GameInfo.DiscardInventory`), half `AWPerson.PlayDying`. `RecognizeAttacker.AskWhereAttackerIs` takes 3 to 4 ms.
+
+The check build compared 141 sounds with what is in the files and looked for samples that were never read, and asked for zombies some 1200 times, 710 of them with zombies there, in fights in `suburbs-3`,
+`EastMall` and `parade`: none wrong. Not measured: levels other than `suburbs-3` on the console, and how a late sound seems to the ear.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

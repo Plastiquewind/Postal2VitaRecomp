@@ -15,6 +15,7 @@
 #include "objects.h"
 #include "far_ticks.h"
 #include "fast_updates.h"
+#include "sound_later.h"
 #include <string.h>
 
 #define ACTOR_TICK 0x982276D5u              /* AActor::Tick, things without an update of their own kind */
@@ -505,4 +506,5 @@ void far_ticks_install(void)
     host_replace(CONTROLLER_TICK, controller_tick);
     host_replace(EMITTER_TICK, emitter_tick);
     fast_updates_install();
+    sound_later_install();
 }

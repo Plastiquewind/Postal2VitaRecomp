@@ -4,6 +4,7 @@
 #include "shim.h"
 #include "blocks.h"
 #include "fast_save.h"
+#include "sound_later.h"
 #include "gate.h"
 #include <dirent.h>
 #include <errno.h>
@@ -629,10 +630,53 @@ static ssize_t read_piece(handle *h, char *to, uint32_t size)
     memcpy(to, piece_data[found] + inside, size);
     return (ssize_t)size;
 }
+/* A sound is read without its samples (sound_later.c). The engine reads a file through a buffer of its own, so the head may be there already when it asks for the
+ * large rest; what follows the samples says whether the sound loops, and is read too. Returns how much of `size` the game now has or will not miss, 0 for no gap. */
+#define GAP_LEAST 0x3000u
+static files_gap gap;
+static uint32_t gap_array;
+static int gap_there;
+void files_gap_allow(uint32_t array) { gap_array = array; gap_there = 0; }
+files_gap *files_gap_left(void) { return gap_there ? &gap : NULL; }
+static int read_whole(handle *h, uint32_t to, uint32_t size, int64_t at) { return !size || timed_read(file_of(h), GPTR(to), size, at) == (ssize_t)size; }
+static uint32_t read_with_gap(handle *h, uint32_t to, uint32_t size)
+{
+    const uint32_t start = MEM32(gap_array), count = MEM32(gap_array + 4), end = start + count;
+    if (gap_there || size < GAP_LEAST || to < start || to + size != end) return 0;
+    const uint32_t head = to - start >= 0x100 ? 0 : 0x800;
+    if (!read_whole(h, to, head, h->at)) return 0;
+    const uint32_t had = to - start + head;
+    if (memcmp(GPTR(start), "RIFF", 4) || memcmp(GPTR(start + 8), "WAVE", 4)) return 0;
+    uint32_t part = 12;
+    while (part + 8 <= had && memcmp(GPTR(start + part), "data", 4)) {
+        const uint32_t length = MEM32(start + part + 4);
+        if (length > count) return 0;
+        part += 8 + length + (length & 1);
+    }
+    if (part + 8 > had) return 0;
+    const uint32_t length = MEM32(start + part + 4);
+    if (length > count - part - 8) return 0;
+    const uint32_t from = had, behind = part + 8 + length;
+    if (behind < from + GAP_LEAST / 2 || count - behind > 0x4000) return 0;
+    if (!read_whole(h, start + behind, count - behind, h->at + (start + behind - to))) return 0;
+    gap.at = h->at + head;
+    gap.to = start + from;
+    gap.size = behind - from;
+    gap.check = NULL;
+    snprintf(gap.path, sizeof gap.path, "%s", h->path);
+#ifdef P2_SCENE_CHECK_BUILD
+    memset(GPTR(gap.to), 0xA5, gap.size);   /* sound.c looks for this in what it gets */
+    gap.check = malloc(gap.size);
+    if (gap.check && timed_read(file_of(h), gap.check, gap.size, gap.at) != (ssize_t)gap.size) return 0;
+#endif
+    gap_there = 1;
+    return size;
+}
 WINAPI_(ReadFile, 5)
 {
     handle *h = get_handle(ARG(0), A_FILE);
     uint32_t done = 0;
+    if (gap_array && h && h->cached && (done = read_with_gap(h, ARG(1), ARG(2))) != 0) h->at += done;
     if (h && !h->cached) write_gathered();
     if (h && !h->cached && ARG(2)) {
         const int32_t n = blocks_save(h->path, h->at, ARGP(char, 1), ARG(2));

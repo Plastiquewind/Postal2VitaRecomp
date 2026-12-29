@@ -111,8 +111,15 @@ static void unpack_pixel(uint8_t *o, const uint8_t *p, uint32_t format)
 }
 static const uint8_t *pixels_of(const d3d_texture *t, uint32_t face, uint32_t level)
 {
-    unpacked *u = &cache[(ADDRESS(t) / 16 * 31 + face * 13 + level) % 4096];
-    if (u->texture == t && u->face == face && u->level == level && u->version == t->version && u->rgba) return u->rgba;
+    /* four places for each: two textures of one material that shared a single one were unpacked again for every pixel (parade) */
+    static uint32_t turn;
+    const uint32_t first = (ADDRESS(t) / 16 * 31 + face * 13 + level) % 4096;
+    unpacked *u;
+    for (uint32_t i = 0; i < 4; ++i) {
+        u = &cache[(first + i) % 4096];
+        if (u->texture == t && u->face == face && u->level == level && u->version == t->version && u->rgba) return u->rgba;
+    }
+    u = &cache[(first + turn++ % 4) % 4096];
     uint32_t w = d3d_level(t->width, level), h = d3d_level(t->height, level), row = d3d_row(t->o.format, w);
     const uint8_t *from = t->data + face * t->size + t->offset[level];
     free(u->rgba);

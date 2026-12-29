@@ -6,6 +6,7 @@
 #include "shim.h"
 #include "sound.h"
 #include "objects.h"
+#include "sound_later.h"
 #include <arm_neon.h>
 
 #define BUFFERS 4096
@@ -24,6 +25,7 @@ typedef struct {
     uint32_t bytes, played;                 /* played: when last, by plays_so_far */
     uint32_t owner;                         /* the game's USound, or 0 */
     uint8_t used, silent;                   /* silent: there was no memory for it */
+    volatile int waits;                     /* its samples still come from the card (sound_later.c) */
 } buffer;
 
 typedef struct {
@@ -151,6 +153,7 @@ static void mix_source(source *s, float *left, float *right)
     for (int out = 0, placed = 0; out < SOUND_FRAMES && s->state == PLAYING;) {
         if (s->done >= s->queued) { s->state = STOPPED; break; }
         buffer *b = &buffers[s->queue[s->done]];
+        if (__atomic_load_n(&b->waits, __ATOMIC_ACQUIRE)) break;
         const int whole_loop = s->looping && s->queued == 1 && !b->stream;
         if (s->at >= b->frames || !b->rate) {
             s->at = b->frames && whole_loop ? s->at % b->frames : 0;
@@ -230,6 +233,7 @@ void sound_mix(int16_t *out)
 
 void sound_report(void)
 {
+    sound_later_report();
     if (!mixes) return;
     host_log("  sound: %u KB in memory, at most %u KB; %u played, %u dropped, %u refused; mixing %u us of %u, at most %u; at most %u voices; %u times without samples\n",
              (unsigned)bytes_now >> 10, (unsigned)bytes_most >> 10, (unsigned)plays_so_far, (unsigned)dropped, (unsigned)refused, (unsigned)(mix_us / mixes),
@@ -252,6 +256,7 @@ static int is_queued(uint32_t name)
     for (int i = 1; i <= SOURCES; ++i) for (int q = 0; q < sources[i].queued; ++q) if (sources[i].queue[q] == name) return 1;
     return 0;
 }
+static void settle(const buffer *b) { while (__atomic_load_n(&b->waits, __ATOMIC_ACQUIRE)) sound_wait(500); }    /* before the lock is taken */
 static void empty(buffer *b)                /* with the lock */
 {
     if (b->samples) { sound_memory_free(b->samples); bytes_now -= b->bytes; }
@@ -264,6 +269,12 @@ static void empty(buffer *b)                /* with the lock */
 /* The memory is full: the sound that was not played for the longest time goes. The game forgets it too (UALAudioSubsystem::UnregisterSound),
  * and loads it again when it wants it. */
 #define UNREGISTER 0x98AF7A10u
+#define LOW_QUALITY 0xACu                   /* method */
+#define SOUND_AT 0x30u                      /* USound: its place in the file, below 0 when it was read */
+#define SOUND_BYTES 0x34u
+#define REGISTERED 0x5Cu
+#define SOUND_FLAGS 0x60u
+#define STREAMED 4u
 static struct { uint32_t subsystem, sound, loaded; } registering;   /* while the game loads a sound */
 static uint32_t silent;
 
@@ -287,11 +298,17 @@ void __wrap_sub_98AF6050(void)
 {
     const uint64_t began = host_ticks_us();
     registering.subsystem = g_ecx;
-    if (silent) forget_silent(ARG(0));
-    registering.sound = registering.loaded = ARG(0);
+    const uint32_t before = registering.sound, sound = ARG(0);      /* the engine asks again from within, when the sound is read */
+    if (silent) forget_silent(sound);
+    registering.sound = registering.loaded = sound;
+    /* not for a stream, a sound that is there, or one that the engine makes smaller (LowQualitySound) */
+    const int gaps = !before && !shots_as_before && !MEM32(sound + REGISTERED) && !(MEM32(sound + SOUND_FLAGS) & STREAMED) && (int32_t)MEM32(sound + SOUND_AT) > 0;
+    g_ecx = registering.subsystem;
+    if (gaps && !guest_call(MEM32(MEM32(registering.subsystem) + LOW_QUALITY), 0, NULL, 1)) files_gap_allow(sound + SOUND_BYTES);
     g_ecx = registering.subsystem;
     __real_sub_98AF6050();
-    registering.sound = 0;
+    if (gaps) files_gap_allow(0);
+    registering.sound = before;
     const uint32_t took = (uint32_t)(host_ticks_us() - began);
     if (took < 50) return;                  /* it was there already */
     load_us += took; ++loads;
@@ -347,6 +364,7 @@ CDECL_(alDeleteBuffers)
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t name = names[i];
         if (!name || !buffer_of(name)) continue;
+        settle(&buffers[name]);
         sound_lock(&lock);
         for (int s = 1; s <= SOURCES; ++s)
             for (int q = 0; q < sources[s].queued; ++q)
@@ -374,6 +392,7 @@ CDECL_(alBufferData)                        /* buffer, format, data, size, rate 
         return 0;
     }
     if (music_is_note(GPTR(data), size)) return 0;          /* of a file that is closed by now */
+    settle(b);
     sound_lock(&lock);
     empty(b);
     sound_unlock(&lock);
@@ -384,13 +403,26 @@ CDECL_(alBufferData)                        /* buffer, format, data, size, rate 
         if (registering.sound) { b->owner = registering.sound; b->silent = 1; ++silent; }
         return 0;
     }
-    if (width == 2) memcpy(samples, GPTR(data), frames * channels * 2);
+    const files_gap *gap = files_gap_left();
+    const int later = gap && gap->to >= data && gap->to + gap->size <= data + size;
+#ifdef P2_SCENE_CHECK_BUILD
+    if (!later) {                           /* the marks of a gap that nobody fills */
+        static uint32_t looked, unread;
+        uint32_t run = 0, most = 0;
+        for (uint32_t i = 0; i < size; ++i) { run = MEM8(data + i) == 0xA5 ? run + 1 : 0; if (run > most) most = run; }
+        unread += most > 256; ++looked;
+        if (most > 256 || looked % 10 == 1) host_log("CHECK sounds given whole: %u, %u wrong\n", (unsigned)looked, (unsigned)unread);
+    }
+#endif
+    if (later) ;
+    else if (width == 2) memcpy(samples, GPTR(data), frames * channels * 2);
     else for (uint32_t i = 0; i < frames * channels; ++i) samples[i] = (int16_t)((MEM8(data + i) - 128) * 256);
-    for (uint32_t c = 0; c < channels; ++c) samples[frames * channels + c] = samples[(frames - 1) * channels + c];
+    for (uint32_t c = 0; !later && c < channels; ++c) samples[frames * channels + c] = samples[(frames - 1) * channels + c];
     sound_lock(&lock);
     *b = (buffer){.samples = samples, .frames = frames, .rate = (int)rate, .channels = (int)channels, .bytes = bytes, .played = plays_so_far,
-                  .owner = registering.sound, .used = 1};
+                  .owner = registering.sound, .used = 1, .waits = later};
     sound_unlock(&lock);
+    if (later) sound_later_read(gap, samples, data, frames * channels * width, (int)width, (int)channels, &b->waits);
     bytes_now += bytes;
     if (bytes_now > bytes_most) bytes_most = bytes_now;
     return 0;

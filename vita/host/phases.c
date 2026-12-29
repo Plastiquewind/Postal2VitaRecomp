@@ -36,6 +36,8 @@ int phases_go(const char *text)
 }
 
 #undef __wrap_sub_984003C0                  /* here it is the timer */
+#undef __wrap_sub_98056310
+#undef __wrap_sub_98AF6050
 #undef __wrap_sub_983A7C60
 #undef __wrap_sub_984705D0
 #undef __wrap_sub_984F25A0
@@ -108,7 +110,7 @@ void phases_give(const char *class)
 }
 
 #ifdef PHASES
-extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
+extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
 /* A line for the game's console, as "SwitchWeapon 2". */
@@ -217,7 +219,13 @@ void phases_install(void) {}
     X(sub_984AB610, "UpdateParticles, sprites") \
     X(sub_98388650, "AProjector::TickSpecial") \
     X(sub_9840DE90, "APawn::TickSpecial") \
-    X(sub_98AF53F0, "sound, played")
+    X(sub_98AF53F0, "sound, played") \
+    X(sub_98377CD0, "sound, how long") \
+    X(sub_983BB650, "sound, read") \
+    X(sub_9847F810, "sound, who hears: player") \
+    X(sub_9847F6F0, "sound, who hears: others") \
+    X(sub_98485270, "sound, how long: script") \
+    X(sub_9807ADD0, "StaticLoadObject")
 /* these have a cover of our own already, which vita_build.py renames to own_... */
 #define OWN(X) \
     X(sub_984003C0, "MultiLineCheck") \
@@ -239,7 +247,8 @@ void phases_install(void) {}
     X(sub_98476FF0, "scene: 76FF0") \
     X(sub_984010B0, "MultiPointCheck") \
     X(sub_983A7FB0, "hash: in") \
-    X(sub_983A88C0, "hash: out")
+    X(sub_983A88C0, "hash: out") \
+    X(sub_98AF6050, "sound, loaded")
 
 #define COUNT_ONE(fn, name) +1
 enum { LISTED = 0 LIST(COUNT_ONE), PARTS = LISTED OWN(COUNT_ONE) };
@@ -305,6 +314,7 @@ static void frame_script(uint32_t function, uint64_t us)
 }
 /* The functions of the last level's scripts may be gone after a level load, and their names cannot be asked for. */
 extern uint32_t host_level_loads;           /* level_change.c */
+static int shots_forget;
 static void forget_scripts(void)
 {
     static uint32_t loads;
@@ -313,6 +323,7 @@ static void forget_scripts(void)
     memset(scripts, 0, sizeof scripts);
     memset(slowest, 0, sizeof slowest);
     this_frame.scripts = 0;
+    shots_forget = 1;
 }
 static void frame_done(void)
 {
@@ -381,6 +392,74 @@ static void frame_report(void)
         }
     }
 }
+/* A shot, call by call: what the script DudePlayer.Fire calls, and what these call. The slowest one of each stretch is told. */
+enum { NODES_OF_SHOT = 900 };
+typedef struct { uint32_t what, us, calls; int up; } shot_node;
+static shot_node shot[NODES_OF_SHOT], worst_shot[NODES_OF_SHOT];
+static int shot_nodes, worst_nodes, shot_at = -1;
+static uint32_t shots, shot_us;
+static int shot_enter(uint32_t what)        /* a function of a script, or the number of a part */
+{
+    int i = shot_at + 1;
+    while (i < shot_nodes && (shot[i].up != shot_at || shot[i].what != what)) ++i;
+    if (i >= NODES_OF_SHOT) return -1;
+    if (i >= shot_nodes) { i = shot_nodes++; shot[i] = (shot_node){.what = what, .up = shot_at}; }
+    ++shot[i].calls;
+    return shot_at = i;
+}
+static void shot_leave(int node, uint32_t us)
+{
+    if (node < 0) return;
+    shot[node].us += us;
+    shot_at = shot[node].up;
+}
+static int is_shot(uint32_t function)
+{
+    static struct { uint32_t function, loads; int is; } known[256];
+    const uint32_t at = (function * 0x9E3779B1u) >> 24;
+    if (known[at].function != function || known[at].loads != host_level_loads) {
+        char name[64], of[64] = "";
+        object_name(name, function);
+        if (OWNER(function)) object_name(of, OWNER(function));
+        known[at].function = function; known[at].loads = host_level_loads; known[at].is = !strcmp(name, "Fire") && !strcmp(of, "DudePlayer");
+    }
+    return known[at].is;
+}
+static void shot_done(void)
+{
+    ++shots; shot_us += shot[0].us;
+    if (!worst_nodes || shot[0].us > worst_shot[0].us) { memcpy(worst_shot, shot, sizeof shot); worst_nodes = shot_nodes; }
+    shot_nodes = 0; shot_at = -1;
+}
+static void shot_tell(int up, int deep)
+{
+    for (int i = up + 1; i < worst_nodes; ++i) {
+        if (worst_shot[i].up != up || worst_shot[i].us < 400) continue;
+        char name[64], of[64] = "";
+        if (worst_shot[i].what < PARTS) snprintf(name, sizeof name, "[%s]", names[worst_shot[i].what]);
+        else { object_name(name, worst_shot[i].what); if (OWNER(worst_shot[i].what)) object_name(of, OWNER(worst_shot[i].what)); }
+        host_log("SHOT %*s%s.%s %u us, %u calls\n", deep, "", of, name, (unsigned)worst_shot[i].us, (unsigned)worst_shot[i].calls);
+        if (deep < 40) shot_tell(i, deep + 1);
+    }
+}
+void own_sub_98056310(void);
+void __wrap_sub_98056310(void);
+void __wrap_sub_98056310(void)              /* a script calls another one */
+{
+    if (shot_at < 0 || !ON_MAIN_PROCESSOR) { own_sub_98056310(); return; }
+    const uint64_t began = host_ticks_us();
+    const int node = shot_enter(ARG(2));
+    own_sub_98056310();
+    shot_leave(node, (uint32_t)(host_ticks_us() - began));
+}
+static void shots_report(void)
+{
+    if (shots_forget) { shots_forget = 0; worst_nodes = 0; }
+    if (shots) host_log("SHOTS %u, %u us each; the slowest:\n", (unsigned)shots, (unsigned)(shot_us / shots));
+    if (worst_nodes) shot_tell(-1, 0);
+    shots = shot_us = 0; worst_nodes = 0;
+}
+
 static void clear(void) { memset(slowest, 0, sizeof slowest); memset(spread, 0, sizeof spread); frame_began = 0; resolved = resolved_slowly = 0; memset(steps, 0, sizeof steps); memset(scripts, 0, sizeof scripts); memset(parts, 0, sizeof parts); frames = 0; since = host_ticks_us(); }
 
 /* vita_main.c: the text of go.txt, from the thread that watches. */
@@ -416,6 +495,7 @@ static void report(void)
     }
     if (on) script_report(n);
     frame_report();
+    shots_report();
     host_log("  key events by action: %u %u %u %u %u\n", (unsigned)(key_events[0] / n), (unsigned)(key_events[1] / n), (unsigned)(key_events[2] / n), (unsigned)(key_events[3] / n), (unsigned)(key_events[4] / n));
     memset(key_events, 0, sizeof key_events);
     if (on) host_log("  timed calls a frame: %u\n", (unsigned)(calls / n));
@@ -431,12 +511,12 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else updates_as_before = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else shots_as_before = next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
@@ -512,11 +592,14 @@ static void run(int part, recomp_func_t original)
     stack[depth].step_began = stack[depth].began = host_ticks_us();
     ++depth;
     if (function) current_function = function;
+    const int shoots = function && shot_at < 0 && is_shot(function), node = shoots || shot_at >= 0 ? shot_enter(function ? function : (uint32_t)part) : -1;
     original();
     if (function) current_function = 0;
     const uint64_t now = host_ticks_us();
     if (part == PART_sub_984774B0) step(0, now);
     const uint64_t took = now - stack[--depth].began;
+    shot_leave(node, (uint32_t)took);
+    if (shoots) shot_done();
     if (lines) line_took(asked, line_flags, line_wide, line_length, (uint32_t)took);
     if (nearby) near_took(asked, radius, g_eax, (uint32_t)took);
     open[part] = 0;
