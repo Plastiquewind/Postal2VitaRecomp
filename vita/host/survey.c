@@ -21,7 +21,7 @@
 enum { SETTINGS = 7, STRETCH = 100, SETTLE = 20, MOST = 256 };
 enum { ALL = 0, NO_PASSERS_BY = -1 };       /* else so many of the nearest people */
 static const struct { const char *name; float fog; int people; } setting[SETTINGS] = {
-    {"as now, 60 m, 8 passers-by", 4800, ALL}, {"no passers-by", 4800, NO_PASSERS_BY}, {"the 20 nearest people", 4800, 20}, {"the 10 nearest people", 4800, 10},
+    {"60 m, 8 passers-by", 4800, ALL}, {"no passers-by", 4800, NO_PASSERS_BY}, {"the 20 nearest people", 4800, 20}, {"the 10 nearest people", 4800, 10},
     {"fog at 40 m", 3200, ALL}, {"fog at 30 m", 2400, ALL}, {"fog at 30 m, no passers-by", 2400, NO_PASSERS_BY}};
 
 static struct { uint32_t game, fog_end, fog_start, goal, health, controller, asleep, slides, persistent, rendered, seconds, region, zone_end; } at;
@@ -98,6 +98,8 @@ unsigned survey_people(void)
         seen += now - MEMF(a + at.rendered) < 0.5f;
     }
     const uint32_t zone = MEM32(pawn + at.region);
+    const uint32_t rules = MEM32(actor(0) + at.game);
+    if (rules) host_log("PEOPLE settings: fog from %u to %u, %d passers-by\n", (unsigned)MEM32(rules + at.fog_start), (unsigned)MEM32(rules + at.fog_end), (int)MEM32(rules + at.goal));
     host_log("PEOPLE %u, asleep %u, awake %u; of these within 30 m %u, on the screen %u; fog ends at %.0f\n", all, sleep, all - sleep, near, seen, zone ? (double)MEMF(zone + at.zone_end) : 0.0);
     return all - sleep;
 }

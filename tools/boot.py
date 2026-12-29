@@ -107,7 +107,7 @@ def quoted(name, value):
 
 # Less to draw and compute than on the PC; the game's Performance menu changes them (docs/SPEED.md). 80 units are a metre.
 # UsePrecache would load every sound of a level at its start, more than the memory holds.
-VITA_SETTINGS = {"GeneralFogEnd": 4800, "GeneralFogStart": 720, "SliderPawnGoal": 8, "bUseProjectors": False, "UsePrecache": False}
+VITA_SETTINGS = {"GeneralFogEnd": 2400, "GeneralFogStart": 360, "SliderPawnGoal": 0, "bUseProjectors": False, "UsePrecache": False}
 
 
 def lighter(text):

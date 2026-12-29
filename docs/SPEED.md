@@ -49,7 +49,7 @@ One run per row; in the medium run the camera had moved a little (`build/console
 - Medium (`build/console/ini/Postal2.medium.ini`): fog ends at 4800 (60 m) instead of 8000 (100 m) and starts at 720 instead of 1000,
   8 people at most instead of 15, no projectors (projected shadows and lights). The trees at the start stay.
 - Light (`Postal2.light.ini`): fog from 600 to 4000 (50 m), and less detail in the world. The trees behind the shed and the bush disappear.
-- Medium is the default since 2026-12-26 (`VITA_SETTINGS` in `tools/boot.py`; the PC test runs use it too) and is on the Vita.
+- Medium was the default from 2026-12-26 to 2026-12-30 (`VITA_SETTINGS` in `tools/boot.py`; the PC test runs use it too). Since then: fog at 30 m, no passers-by (run 141 below).
   The game's Performance menu changes it. `build/console/ini/Postal2.original.ini` holds the earlier settings. Fog distance applies only where a zone uses the general fog.
 
 Check with medium as the default (2026-12-26): 162 ms turning. The level can begin in another place: this time it was the yard
@@ -819,7 +819,12 @@ The check build lets the script run and compares, some 1500 times in `suburbs-3`
 
 The setting for passers-by is only about 8 of the 46 people who are awake there; the level places the others itself. The rows with the nearest people are not a setting of the game: they show what a limit written for this port could gain, and what
 it would do to errands and to people who are needed far away was not looked at. In fights single rounds of one setting differ by up to 20 ms, so differences of 2 ms there mean little. The fog of 30 m gains more here than was measured for 35 m
-before (2 to 3 ms, see above). Not measured: other levels, indoors, and a sniper's view. Nothing was changed: 60 m and 8 passers-by stay the default.
+before (2 to 3 ms, see above). Not measured: other levels, indoors, and a sniper's view.
+
+The last row is the default since 30 December (`GeneralFogEnd=2400`, `GeneralFogStart=360`, `SliderPawnGoal=0`), in the test runs on the PC and on the Vita. `suburbs-3`, `EastMall` and `industry` start with it on the PC without a fault, with
+38, 21 and 8 people awake. A level takes the values when it starts. A saved game keeps the fog and the people it was saved with until the next level; the fog of the player's zone also changes when a sniper's rifle is put away, and all of it when
+the slider of the Performance menu is moved. That slider begins at 40 m, so the menu can not set 30 m again. With a sniper's rifle in the hands the game uses its other fog, 100 m, as before.
+To repeat the survey with passers-by, set `SliderPawnGoal=8` first.
 
 While the settings take turns the game must not wake others to have its 8 again; in run 140 it did, and the street filled up from 46 to 64 people.
 
