@@ -9,11 +9,12 @@
  * shows what the clock itself costs. "give Inventory.PistolWeapon" puts a weapon in the player's hand, "do SwitchWeapon 2"
  * is a line for the console; "do kill" lets the nearest person die; "do ownstrip 1" leaves the strip of weapons to the game (weapon_strip.c).
  * "do trial 1": the new ways, the strip as the game does it, and calls without memory (cpu.c) take turns every 8 frames; the log has the mean frame of each. "do trial 2": the same for scene_walk.c, "do trial 3" for drawn_objects.c,
- * "do trial 4" with sound and without, "do trial 5" with kept answers whether a sound is heard (sound_actors.c) and without, "do trial 6" with fewer updates of sound and all, "do trial 7" with fewer updates of people and as before, "do trial 8" with scripts done by hand and as before, "do trial 9" with the list of objects, "do trial 10" with what makes fights slow. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
+ * "do hud 1": what the icons and texts over the scene cost, as a tree; "do trial 15": hud_again.c. "do trial 4" with sound and without, "do trial 5" with kept answers whether a sound is heard (sound_actors.c) and without, "do trial 6" with fewer updates of sound and all, "do trial 7" with fewer updates of people and as before, "do trial 8" with scripts done by hand and as before, "do trial 9" with the list of objects, "do trial 10" with what makes fights slow. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
 #include "shim.h"
 #include "objects.h"
 #include "far_ticks.h"
 #include "phases.h"
+#include "hud_again.h"
 #include <stdio.h>
 
 #define FAR_MOVE 0x9822B66Du                /* ULevel::FarMoveActor(actor, x, y, z, only a test, no check, with what is attached) */
@@ -164,6 +165,7 @@ void phases_give(const char *class)
 
 #ifdef PHASES
 extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
+static int hud_tree_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
 /* A line for the game's console, as "SwitchWeapon 2". */
@@ -171,6 +173,7 @@ void phases_command(const char *command)
 {
     uint32_t level;
 #ifdef PHASES
+    if (!strncmp(command, "hud ", 4)) { hud_tree_next = command[4] == '1'; return; }
     if (!strncmp(command, "trial ", 6)) { trial = atoi(command + 6); return; }
 #endif
 #ifdef FIGHTS
@@ -507,6 +510,7 @@ static int is_death(uint32_t function)
     }
     return known[at].is;
 }
+static int hud_tree;                        /* "do hud 1": the tree is that of the texts and pictures over the scene, all calls added up */
 static int is_shot(uint32_t function)
 {
     static struct { uint32_t function, loads; int is; } known[256];
@@ -515,12 +519,13 @@ static int is_shot(uint32_t function)
         char name[64], of[64] = "";
         object_name(name, function);
         if (OWNER(function)) object_name(of, OWNER(function));
-        known[at].function = function; known[at].loads = host_level_loads; known[at].is = !strcmp(name, "Fire") && !strcmp(of, "DudePlayer");
+        known[at].function = function; known[at].loads = host_level_loads; known[at].is = !strcmp(name, "Fire") && !strcmp(of, "DudePlayer") ? 1 : !strcmp(name, "PostRender") && !strcmp(of, "AWWrapHUD") ? 2 : 0;
     }
-    return known[at].is;
+    return known[at].is == (hud_tree ? 2 : 1);
 }
 static void shot_done(void)
 {
+    if (hud_tree) { ++shots; shot_at = -1; return; }
     ++shots; shot_us += shot[0].us;
     if (!worst_nodes || shot[0].us > worst_shot[0].us) { memcpy(worst_shot, shot, sizeof shot); worst_nodes = shot_nodes; }
     shot_nodes = 0; shot_at = -1;
@@ -560,8 +565,20 @@ void __wrap_sub_98056310(void)              /* a script calls another one */
     own_sub_98056310();
     shot_leave(node, (uint32_t)(host_ticks_us() - began));
 }
+static void hud_tell(int up, int deep)
+{
+    for (int i = up + 1; i < shot_nodes; ++i) {
+        if (shot[i].up != up || shot[i].us / shots < 25) continue;
+        char name[64], of[64] = "";
+        if (shot[i].what < PARTS) snprintf(name, sizeof name, "[%s]", names[shot[i].what]);
+        else { object_name(name, shot[i].what); if (OWNER(shot[i].what)) object_name(of, OWNER(shot[i].what)); }
+        host_log("HUD %*s%s.%s %u us, %.1f calls\n", deep, "", of, name, (unsigned)(shot[i].us / shots), (double)shot[i].calls / shots);
+        if (deep < 40) hud_tell(i, deep + 1);
+    }
+}
 static void shots_report(void)
 {
+    if (hud_tree) { if (shots) hud_tell(-1, 0); shots = shot_us = 0; shot_nodes = 0; shot_at = -1; return; }
     if (shots_forget) { shots_forget = 0; worst_nodes = 0; }
     if (shots) host_log("SHOTS %u, %u us each; the slowest:\n", (unsigned)shots, (unsigned)(shot_us / shots));
     if (worst_nodes) shot_tell(-1, 0);
@@ -619,12 +636,12 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else shots_as_before = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else hud_as_before = next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
@@ -637,6 +654,7 @@ static void trial_frame(void)
 static void new_frame(void)
 {
     if (!since) clear();
+    if (hud_tree != hud_tree_next) { hud_tree = hud_tree_next; shots = shot_us = 0; shot_nodes = worst_nodes = 0; shot_at = -1; }
     trial_frame();
     forget_scripts();
     frame_done();

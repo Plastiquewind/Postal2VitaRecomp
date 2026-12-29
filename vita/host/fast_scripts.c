@@ -18,6 +18,7 @@
  *   a line    SLine, 14 bytes: +4 its list of sounds; a sound (DynSound), 1C bytes: name, +C sound, +10 three times of bleeps */
 #include "shim.h"
 #include "objects.h"
+#include "hud_again.h"
 #include <string.h>
 
 void __real_sub_98056310(void);
@@ -106,6 +107,9 @@ static uint32_t add_sound(uint32_t dialog, uint32_t frame)              /* retur
     }
     return line + 4;
 }
+
+uint32_t script_parameter(uint32_t frame, void *value) { return parameter(frame, value); }
+void script_parameters_end(uint32_t frame) { parameters_end(frame); }
 
 typedef struct { uint32_t number, sex, race, build, mesh; } skin_places;
 static uint32_t letter(const uint16_t *t, int32_t length, int32_t at)   /* a small one as a large one, 0 after the end */
@@ -266,6 +270,9 @@ static void check_skin(uint32_t object, uint32_t frame, uint32_t result, int hea
 void __wrap_sub_98056310(void)
 {
     const uint32_t object = g_ecx, frame = ARG(0), result = ARG(1), function = ARG(2), length = MEM32(function + 0x4C), size = MEM16(function + 0x7A);
+    const int hud = hud_call(object, frame, function);
+    if (hud == 2) return;                   /* the original did it, and took the arguments off */
+    if (hud) { g_esp += 16; return; }
     if (length == ADD_LENGTH && size == 0x30 && MEM8(CODE(frame)) <= 1 && named(function, "AddTo") && named(OWNER(function), "P2Dialog") && find_switches()) {
 #ifdef P2_SCENE_CHECK_BUILD
         check_add(object, frame);

@@ -782,6 +782,26 @@ are in these numbers. The rest of the frame comes on top, and for a shot also th
 The check build repeated the work after the original in 118 deaths in `suburbs-3`, `suburbs-1`, `EastMall`, `industry`, `Police` and `parade` (one death there): people kept, actors found and the state of all boxes were the same every time,
 the boxes for some 2800 new shapes.
 
+## Icons and numbers over the scene (runs 130 to 132)
+
+`do hud 1` adds up the calls of `AWWrapHUD.PostRender` as a tree (`HUD` lines, `phases.c`). In a street of `suburbs-3` with the pistol, run 130, it took 5.0 ms a frame: 1.3 ms the weapon in hand, 2.9 ms
+`P2HUD.DrawHUD` for about a dozen small pictures, 0.25 ms a console command whose answer nothing uses. Nearly all of `DrawHUD` is the interpreter of scripts, not drawing.
+
+`hud_again.c` keeps the pictures that the script draws. When it draws the same twice in a row, the next three frames draw what was kept, and the script runs in the fourth. Health, armor, weapon, ammunition, the chosen
+thing and its amount, messages and hints are looked at in every frame, and the script runs at once when one of them is new. The size of the beating heart is worked out in every frame. The rest, as the badge of the wanted level,
+can be on the screen three frames later. The console command is passed over.
+
+| ms a frame, measuring build | before (run 130) | now (run 132) |
+|---|---|---|
+| `AWWrapHUD.PostRender` | 5.0 | 3.3 |
+| - of it `P2HUD.DrawHUD` | 2.9 | 1.2 |
+
+The two runs held different pistols, one and a pair. In turns within one run (`do trial 15`) whole frames of 51 to 70 ms showed little of it: 9 of 14 rounds were faster, half of all rounds by about 0.5 ms or more; the rounds differ
+among themselves by more than the gain. Not measured: indoors, where a frame is shorter.
+
+The check build lets the script run and compares, some 1500 times in `suburbs-3`, `EastMall` and `Police`, with shots and deaths: 26 times other pictures, mostly the badge sliding in; the heart was at most
+0.00006 of a pixel off, and the canvas was left in the same state every time.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

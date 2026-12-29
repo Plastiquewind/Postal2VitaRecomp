@@ -68,6 +68,7 @@ HOOKS = ((b"L_9847767A:", b"scene_objects"),           # vita/host/scene_objects
          (b"L_98477CE0:", b"scene_walk"), (b"L_984755DF:", b"scene_room"), (b"L_984DFD02:", b"ground_parts"),               # vita/host/scene_walk.c
          (b"L_9840C1D2:", b"quiet_ticks"), (b"L_9840C222:", b"quiet_later"), (b"L_983FEEB2:", b"volume_search"),             # vita/host/far_ticks.c, fast_updates.c
          (b"L_9848D2D3:", b"zombies_search"), (b"L_9848D340:", b"zombies_only"), (b"L_9848D390:", b"people_who_matter"), (b"L_983FDCC2:", b"destroy_search"),       # vita/host/shots.c
+         (b"L_983C9080:", b"hud_tile"), (b"L_984732F0:", b"hud_any_tile"),           # vita/host/hud_again.c
          (b"L_9825E5D0:", b"ragdoll_sorted"),           # vita/host/fast_ragdoll.c
          (b"L_983EA78A:", b"zone_distances"), (b"L_983EB891:", b"level_done"),          # vita/host/fast_load.c
          # vita/host/fast_settings.c
