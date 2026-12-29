@@ -29,6 +29,7 @@ int _newlib_heap_size_user = 260 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
 int boot(const char *system);
+void clock_line(void);                      /* clock.c */
 static uint32_t code_start, code_end;
 
 static void find_code(void)
@@ -53,6 +54,7 @@ static void memory_line(const char *when)
              (unsigned)host_allocated >> 10, (unsigned)host_allocated_peak >> 10, (unsigned)guest_memory_used >> 10,
              (unsigned)d3d_texture_bytes >> 10, (unsigned)d3d_target_bytes >> 10, (unsigned)d3d_buffer_bytes >> 10);
     shared_report(0);
+    clock_line();
     sound_report();
 }
 

@@ -644,6 +644,21 @@ the game running. Changes to what is updated how often (sound, people) are diffe
 
 `-silent` in `args.txt` mutes the console while all sound is still worked out. The measuring tools set it.
 
+## 500 MHz (run 94)
+
+An app may set at most 444 MHz: `scePowerSetArmClockFrequency(500)` is refused (802B0000). The plugin PSVshell 1.1 can, from the kernel. `python tools/vita_clock.py 500` writes its profile for this game only,
+`444` removes it; its own menu (SELECT and UP) does the same. It takes effect at the next start or return to the game. The log says every ten seconds at what clock a timed loop really ran (`vita/host/clock.c`), with the battery's charge and temperature.
+
+Both clocks in turns within one run, means of 150 frames, ms a frame:
+
+| | 444 MHz | 500 MHz |
+|---|---|---|
+| town street, looking north | 48.5 to 50.0 | 44.0 to 50.1 |
+| town street, looking east | 46.5 | 39.3 to 40.3 |
+| in `police` (the user was playing, not the same view) | 22.6 to 26.9 | 23.8 to 27.8 |
+
+The second street view has one mean at 444 MHz left; after that the user took over. The gain was between nothing and 15 %, as waiting for main memory does not get shorter. Not measured: heat and battery over a longer time, and fights.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went
