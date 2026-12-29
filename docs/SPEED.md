@@ -749,11 +749,38 @@ The measuring build writes the frame of a shot as a tree of scripts and engine f
 In run 110 `DudePlayer.Fire` took 18 ms on average (91 shots), and 23 to 59 ms in the slowest. These are different fights, so the numbers of single shots cannot be compared. With the
 old and new way in turns every 8 frames (`do trial 14`, run 108, before the pieces of 16 KB) whole frames of a fight took 59.5 instead of 60.6 ms; 18 of 21 rounds were faster.
 
-The highest peaks are still there: a shot that kills takes 60 to 85 ms. `P2Pawn.Died` was 65 ms of one in run 109: half of it the weapons and things that fall
+The highest peaks were still there: a shot that kills took 60 to 85 ms (see the next section). `P2Pawn.Died` was 65 ms of one in run 109: half of it the weapons and things that fall
 (`P2GameInfo.DiscardInventory`), half `AWPerson.PlayDying`. `RecognizeAttacker.AskWhereAttackerIs` takes 3 to 4 ms.
 
 The check build compared 141 sounds with what is in the files and looked for samples that were never read, and asked for zombies some 1200 times, 710 of them with zombies there, in fights in `suburbs-3`,
 `EastMall` and `parade`: none wrong. Not measured: levels other than `suburbs-3` on the console, and how a late sound seems to the ear.
+
+## Deaths (runs 112 to 121)
+
+`P2Pawn.Died`, the script of every death, took 64 ms in the measured shots that killed: 29 ms for what falls (`P2GameInfo.DiscardInventory`), 13 ms to make the body limp, 16 ms for the first
+moment of the state `Dying`. Three things were cut:
+
+- **Taking an actor out of the level** (`ULevel::DestroyActor`, 12 for a death) looked through all actors for those that belong to it or touch it, about 2 ms each. Now the search is
+  written by hand and reads ahead (`destroy_search` in `shots.c`): 0.6 to 0.7 ms each.
+- **People around a dead one**: the script looks along a line to each person near, and then does something only for the player, for people who watch for violence and for those the dead one led. Only
+  they are looked at now (`people_who_matter` in `shots.c`): 3 lines instead of 24.
+- **The boxes of a limp body** (`fast_ragdoll.c`): Karma keeps the ends of all boxes sorted on three axes, and each of the 12 new ones walked from the far end past all others. A new box now looks once
+  through the list of all boxes, and goes straight to its place. Boxes next to one that is inside out (some levels have a few) still walk. 6.4 ms for a body became 4.6. The same walk written by hand
+  gained only half a millisecond: it waits for memory at every step.
+
+`do kill` lets the nearest person die through the script, as from the player's shot. In run 120 it did so every 1.5 seconds in a street of `suburbs-3`, with the old and new way in turns every 8 frames
+(`do trial 14`):
+
+| | Deaths | Mean | Longest |
+|---|---|---|---|
+| as before | 24 | 53.8 ms | 70.1 ms |
+| new | 20 | 32.8 ms | 38.0 ms |
+
+In run 121, only the new way, one of 10 took 40.5 ms. That one was 10.5 ms for what falls, 10.6 ms for the body and 10.5 ms for the state `Dying`; nothing big is left in any of them. The measuring build's own clocks
+are in these numbers. The rest of the frame comes on top, and for a shot also the shot itself, so a kill is still seen as one long frame. Not measured: other levels on the console, and explosions that kill several at once.
+
+The check build repeated the work after the original in 118 deaths in `suburbs-3`, `suburbs-1`, `EastMall`, `industry`, `Police` and `parade` (one death there): people kept, actors found and the state of all boxes were the same every time,
+the boxes for some 2800 new shapes.
 
 ## Saving a game
 

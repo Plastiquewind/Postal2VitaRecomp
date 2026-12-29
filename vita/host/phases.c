@@ -7,7 +7,7 @@
  *
  * ux0:data/postal2/go.txt, "X Y Z YAW TIMED": the player goes there, and the log says so. YAW 0 to 65535. With TIMED 0 nothing is timed: that
  * shows what the clock itself costs. "give Inventory.PistolWeapon" puts a weapon in the player's hand, "do SwitchWeapon 2"
- * is a line for the console; "do ownstrip 1" leaves the strip of weapons to the game (weapon_strip.c).
+ * is a line for the console; "do kill" lets the nearest person die; "do ownstrip 1" leaves the strip of weapons to the game (weapon_strip.c).
  * "do trial 1": the new ways, the strip as the game does it, and calls without memory (cpu.c) take turns every 8 frames; the log has the mean frame of each. "do trial 2": the same for scene_walk.c, "do trial 3" for drawn_objects.c,
  * "do trial 4" with sound and without, "do trial 5" with kept answers whether a sound is heard (sound_actors.c) and without, "do trial 6" with fewer updates of sound and all, "do trial 7" with fewer updates of people and as before, "do trial 8" with scripts done by hand and as before, "do trial 9" with the list of objects, "do trial 10" with what makes fights slow. TIMED 2 also times what is called thousands of times a frame, which makes a frame some 25 ms longer. */
 #include "shim.h"
@@ -88,6 +88,59 @@ void phases_fight(void)
 }
 #endif
 
+#ifdef FIGHTS
+/* "do kill": the nearest living person dies as from a shot of the player's: the script Died. For checks and measurements of deaths. */
+static int is_one(uint32_t class, const char *name)
+{
+    for (; class; class = MEM32(class + 0x28)) {
+        char text[64];
+        object_name(text, class);
+        if (!strcmp(text, name)) return 1;
+    }
+    return 0;
+}
+static void kill_one(void)
+{
+    static const wchar16 died[] = {'D','i','e','d',0};
+    static uint32_t health, damage, loads;
+    uint32_t level, player = far_ticks_player(&level), pawn = player ? MEM32(player + 0x268) : 0, nearest = 0, name = 0;
+    if (!pawn) return;
+    if (loads != host_level_loads + 1) {
+        loads = host_level_loads + 1;
+        health = object_variable("Pawn", "Health"); damage = 0;
+        for (uint32_t i = 0, n = MEM32(GOBJECTS + 4); i < n && !damage; ++i) {
+            const uint32_t object = MEM32(MEM32(GOBJECTS) + 4 * i);
+            char text[64];
+            if (!object) continue;
+            object_name(text, object);
+            if (strcmp(text, "BulletDamage")) continue;
+            object_name(text, CLASS(object));
+            if (!strcmp(text, "Class")) damage = object;
+        }
+    }
+    float best = 0;
+    for (uint32_t i = 0, n = MEM32(level + 0x30); i < n; ++i) {
+        const uint32_t a = MEM32(MEM32(level + 0x2C) + 4 * i);
+        if (!a || a == pawn || (MEM32(a + 0x28) & 0x10) || !is_one(CLASS(a), "PersonPawn") || (int32_t)MEM32(a + health) <= 0 || !MEM32(a + 0x18)) continue;
+        float d = 0;
+        for (uint32_t k = 0; k < 3; ++k) { const float e = MEMF(a + 0xE0 + 4 * k) - MEMF(pawn + 0xE0 + 4 * k); d += e * e; }
+        if (!nearest || d < best) { nearest = a; best = d; }
+    }
+    if (!nearest || !damage || !health) { host_log("kill: nobody\n"); return; }
+    const uint32_t naming[2] = {ADDRESS(died), 1};
+    g_ecx = ADDRESS(&name);
+    guest_call(FNAME_NEW, 2, naming, 1);
+    const uint32_t finding[2] = {name, 0};
+    g_ecx = nearest;
+    const uint32_t function = guest_call(FIND_FUNCTION, 2, finding, 1);
+    uint32_t parameters[32] = {player, damage, MEM32(nearest + 0xE0), MEM32(nearest + 0xE4), MEM32(nearest + 0xE8)};
+    const uint32_t event[3] = {function, ADDRESS(parameters), 0};
+    host_log("kill: %.0f away\n", sqrtf(best));
+    g_ecx = nearest;
+    guest_call(PROCESS_EVENT, 3, event, 1);
+}
+#endif
+
 /* The player gets a weapon, as Inventory.PistolWeapon, and takes it in hand if it is the best one. */
 void phases_give(const char *class)
 {
@@ -122,6 +175,9 @@ void phases_command(const char *command)
 #endif
 #ifdef FIGHTS
     if (!strncmp(command, "fight ", 6)) { fight = command[6] == '1'; return; }
+#endif
+#ifdef FIGHTS
+    if (!strcmp(command, "kill")) { kill_one(); return; }
 #endif
     if (!strncmp(command, "ownstrip ", 9)) { weapon_strip_own = command[9] == '1'; host_log("COMMAND %s\n", command); return; }
     if (!far_ticks_player(&level)) return;
@@ -225,7 +281,31 @@ void phases_install(void) {}
     X(sub_9847F810, "sound, who hears: player") \
     X(sub_9847F6F0, "sound, who hears: others") \
     X(sub_98485270, "sound, how long: script") \
-    X(sub_9807ADD0, "StaticLoadObject")
+    X(sub_9807ADD0, "StaticLoadObject") \
+    X(sub_983FDAB0, "DestroyActor") \
+    X(sub_9844EA50, "setPhysics") \
+    X(sub_983AE710, "AttachToBone") \
+    X(sub_983AEBD0, "DetachFromBone") \
+    X(sub_98486890, "LinkMesh") \
+    X(sub_98486990, "LinkSkelAnim") \
+    X(sub_984876F0, "PlayAnimAt") \
+    X(sub_984875C0, "PlayAnim") \
+    X(sub_9838E750, "ragdoll, made") \
+    X(sub_982AB050, "ragdoll, asset found") \
+    X(sub_982AA780, "ragdoll, asset") \
+    X(sub_982AA2A0, "ragdoll, shape") \
+    X(sub_982AAB60, "ragdoll, 982AAB60") \
+    X(sub_982C9520, "ragdoll, name looked up") \
+    X(sub_98497390, "GetBoneCoords") \
+    X(sub_983B9480, "SetCollision") \
+    X(sub_9825C570, "ragdoll, 9825C570") \
+    X(sub_9825C680, "ragdoll, 9825C680") \
+    X(sub_9825C6C0, "ragdoll, 9825C6C0") \
+    X(sub_983A2B70, "ragdoll, 983A2B70") \
+    X(sub_982AA680, "ragdoll, 982AA680") \
+    X(sub_983775C0, "GetActorIndex") \
+    X(sub_983B9C30, "SetOwner") \
+    X(sub_983BA900, "UpdateRenderData")
 /* these have a cover of our own already, which vita_build.py renames to own_... */
 #define OWN(X) \
     X(sub_984003C0, "MultiLineCheck") \
@@ -413,6 +493,20 @@ static void shot_leave(int node, uint32_t us)
     shot[node].us += us;
     shot_at = shot[node].up;
 }
+/* Every death, whoever caused it, with what makes it fast and without (do trial 14): P2Pawn.Died */
+static struct { uint32_t count, us, most; } deaths[2];
+static int is_death(uint32_t function)
+{
+    static struct { uint32_t function, loads; int is; } known[256];
+    const uint32_t at = (function * 0x9E3779B1u) >> 24;
+    if (known[at].function != function || known[at].loads != host_level_loads) {
+        char name[64], of[64] = "";
+        object_name(name, function);
+        if (OWNER(function)) object_name(of, OWNER(function));
+        known[at].function = function; known[at].loads = host_level_loads; known[at].is = !strcmp(name, "Died") && !strcmp(of, "P2Pawn");
+    }
+    return known[at].is;
+}
 static int is_shot(uint32_t function)
 {
     static struct { uint32_t function, loads; int is; } known[256];
@@ -446,6 +540,20 @@ void own_sub_98056310(void);
 void __wrap_sub_98056310(void);
 void __wrap_sub_98056310(void)              /* a script calls another one */
 {
+    if (ON_MAIN_PROCESSOR && is_death(ARG(2))) {
+        const uint64_t start = host_ticks_us();
+        const int way = shots_as_before, alone = shot_at < 0 && on, inside = shot_at < 0 && !alone ? -1 : shot_enter(ARG(2));
+        own_sub_98056310();
+        const uint32_t took = (uint32_t)(host_ticks_us() - start);
+        shot_leave(inside, took);
+        if (alone) { if (way) { shot_nodes = 0; shot_at = -1; } else shot_done(); }   /* a tree of its own */
+        ++deaths[way].count; deaths[way].us += took;
+        if (took > deaths[way].most) deaths[way].most = took;
+        host_log("DEATH %s %u us; so far new %u, %u us each, at most %u; as before %u, %u us each, at most %u\n", way ? "as before" : "new", (unsigned)took,
+                 (unsigned)deaths[0].count, (unsigned)(deaths[0].us / (deaths[0].count + !deaths[0].count)), (unsigned)deaths[0].most,
+                 (unsigned)deaths[1].count, (unsigned)(deaths[1].us / (deaths[1].count + !deaths[1].count)), (unsigned)deaths[1].most);
+        return;
+    }
     if (shot_at < 0 || !ON_MAIN_PROCESSOR) { own_sub_98056310(); return; }
     const uint64_t began = host_ticks_us();
     const int node = shot_enter(ARG(2));
