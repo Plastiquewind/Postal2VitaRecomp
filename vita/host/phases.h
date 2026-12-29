@@ -4,6 +4,11 @@
 void phases_install(void);
 int phases_go(const char *text);               /* the player goes to "X Y Z YAW TIMED"; -1: not now */
 void phases_command(const char *command);
+/* survey.c: what lighter settings gain */
+extern int survey;
+void survey_set(int which);
+unsigned survey_people(void);
+void survey_frame(void);
 void phases_give(const char *class);
 void phases_fight(void);                        /* each frame: after the command "fight 1" the player cannot be hurt and has shots left */
 void phases_place(const char *text);            /* the same between the next two frames, asked for by another thread */

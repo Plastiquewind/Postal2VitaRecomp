@@ -802,6 +802,27 @@ among themselves by more than the gain. Not measured: indoors, where a frame is 
 The check build lets the script run and compares, some 1500 times in `suburbs-3`, `EastMall` and `Police`, with shots and deaths: 26 times other pictures, mostly the badge sliding in; the heart was at most
 0.00006 of a pixel off, and the canvas was left in the same state every time.
 
+## What lighter settings gain (run 141, 30 December)
+
+`do survey 1` (`survey.c`, measuring build) lets settings take turns every 100 frames in one running scene, and leaves out the first 20 frames of each. `suburbs-3`, the clocks of single functions off, mean frame in ms: two quiet views of a street with
+3 rounds each, and a fight with the pistol with 12 rounds. In brackets how many rounds were faster than the present settings in the same round.
+
+| setting | view 1 | view 2 | fight |
+|---|---|---|---|
+| as now: fog ends at 60 m, 8 passers-by; 46 people awake | 47.8 | 36.7 | 57.5 |
+| no passers-by (`SliderPawnGoal=0`), 38 awake | 46.1 (3 of 3) | 35.5 (3) | 55.6 (6 of 12) |
+| only the 20 nearest people awake | 45.5 (3) | 34.1 (3) | 55.5 (7) |
+| only the 10 nearest people awake | 43.1 (3) | 32.7 (3) | 51.6 (10) |
+| fog ends at 40 m | 46.0 (2) | 33.9 (3) | 54.9 (7) |
+| fog ends at 30 m | 41.7 (3) | 32.8 (3) | 50.1 (12) |
+| fog ends at 30 m, no passers-by | 38.9 (3) | 32.2 (3) | 48.5 (11) |
+
+The setting for passers-by is only about 8 of the 46 people who are awake there; the level places the others itself. The rows with the nearest people are not a setting of the game: they show what a limit written for this port could gain, and what
+it would do to errands and to people who are needed far away was not looked at. In fights single rounds of one setting differ by up to 20 ms, so differences of 2 ms there mean little. The fog of 30 m gains more here than was measured for 35 m
+before (2 to 3 ms, see above). Not measured: other levels, indoors, and a sniper's view. Nothing was changed: 60 m and 8 passers-by stay the default.
+
+While the settings take turns the game must not wake others to have its 8 again; in run 140 it did, and the street filled up from 46 to 64 people.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

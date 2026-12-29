@@ -181,6 +181,9 @@ void phases_command(const char *command)
 #endif
 #ifdef FIGHTS
     if (!strcmp(command, "kill")) { kill_one(); return; }
+    if (!strncmp(command, "survey ", 7)) { survey = atoi(command + 7); return; }
+    if (!strncmp(command, "setting ", 8)) { survey_set(atoi(command + 8)); return; }
+    if (!strcmp(command, "people")) { survey_people(); return; }
 #endif
     if (!strncmp(command, "ownstrip ", 9)) { weapon_strip_own = command[9] == '1'; host_log("COMMAND %s\n", command); return; }
     if (!far_ticks_player(&level)) return;
@@ -659,6 +662,7 @@ static void new_frame(void)
     forget_scripts();
     frame_done();
     phases_fight();
+    { const uint32_t a = g_eax, c = g_ecx, d = g_edx; survey_frame(); g_eax = a; g_ecx = c; g_edx = d; }
     if (place_waits) {
         const uint32_t a = g_eax, c = g_ecx, d = g_edx;     /* the drawing about to begin has its object in ECX */
         const int gives = !strncmp(place, "give ", 5), commands = !strncmp(place, "do ", 3), timed = gives || commands ? on_next : phases_go(place);
