@@ -1,9 +1,12 @@
 /* The game's texts that speak of a PC, in words that fit the Vita. The game's own files stay as they are: each start puts a changed copy of
- * System/shell.int, the texts of the menus, into the data folder, which hides the game's file. A text there goes before the one in Shell.u, so
+ * System/shell.int, the texts of the menus, and of System/postal2game.int into the data folder, which hides the game's files. A text there goes
+ * before the one in the package (Shell.u, Postal2Game.u), so
  * English, which may lack the file or a line of it, gets its new lines the same way, and a text can have any length.
  *
  * - "Quit to Desktop" in the pause menu names the LiveArea, where the Vita goes. None of the game's languages translates that entry
  *   (DesktopQuitText), so without a translation here it takes the main menu's word for "Exit", as on Android.
+ * - "Cheats now accessible with in-game menu (press Esc)!", in the statistics after the game's end, names START. The other languages keep their
+ *   own text with START in place of "Esc".
  *
  * "Your computer" and the desktop's colors are in Shell.u too, but no menu leads to those texts: the performance wizard and the color depth. */
 #include "shim.h"
@@ -14,11 +17,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define FILE_NAME "/System/shell.int"
+#define MENUS "/System/shell.int"
+#define GAME "/System/postal2game.int"
 #define MOST (1u << 20)                     /* a larger file is not the one meant */
 
-static const struct { const char *section, *key; const wchar16 *english, *russian; } texts[] = {
-    {"[MenuGame]", "DesktopQuitText=", u"Quit to LiveArea", u"Выйти в LiveArea"}};
+static const struct { const char *file, *section, *key; const wchar16 *english, *russian; } texts[] = {
+    {MENUS, "[MenuGame]", "DesktopQuitText=", u"Quit to LiveArea", u"Выйти в LiveArea"},
+    {GAME, "[StatsScreen]", "CheatsNow=", u"Cheats now accessible with in-game menu (press START)!", u"Читы теперь доступны из игрового меню (нажмите START)!"}};
 
 /* A text file as UTF-16. `kind` is how it was stored, so that the copy is stored the same way. */
 typedef struct { wchar16 *text; size_t length, room; enum { BYTES, LITTLE, BIG } kind; } document;
@@ -155,20 +160,16 @@ static void country_of(const char *game, char out[3])
     free(d.text);
 }
 
-static void change(document *d, const char *country)
+/* The other languages: the main menu's word for "Exit", and START in place of "Esc". */
+static void change_other(document *d, const char *file)
 {
-    static const char *const others[] = {"ZH", "ES", "TR", "PT", "PL", "DE", "FR", "IT", "CZ", "HU", "JP", "KR"};
-    const int russian = !strcasecmp(country, "RU") && d->kind != BYTES;     /* bytes have no Cyrillic letters */
-    int other = !russian && !strcasecmp(country, "RU");
-    for (size_t i = 0; i < sizeof others / sizeof *others; ++i) other |= !strcasecmp(country, others[i]);
-    if (!other) {
-        for (size_t i = 0; i < sizeof texts / sizeof *texts; ++i) {
-            const wchar16 *text = russian ? texts[i].russian : texts[i].english;
-            set(d, texts[i].section, texts[i].key, text, length_of(text));
-        }
+    size_t section_at;
+    if (!strcmp(file, GAME)) {
+        const size_t at = find(d, texts[1].section, texts[1].key, &section_at), end = at ? line_end(d, at) : 0;
+        for (size_t i = at; i + 3 <= end; ++i)
+            if (begins(d, i, "Esc")) { splice(d, i, 3, u"START", 5); return; }
         return;
     }
-    size_t section_at;
     const size_t exit = find(d, "[MenuMain]", "ExitGameText=", &section_at);
     if (!exit || find(d, texts[0].section, texts[0].key, &section_at)) return;
     const size_t length = line_end(d, exit) - exit;
@@ -178,25 +179,35 @@ static void change(document *d, const char *country)
     set(d, texts[0].section, texts[0].key, word, length);
 }
 
-void texts_start(const char *game, const char *data)
+static void change(document *d, const char *file, const char *country)
 {
-    char path[300], country[3];
+    static const char *const others[] = {"ZH", "ES", "TR", "PT", "PL", "DE", "FR", "IT", "CZ", "HU", "JP", "KR"};
+    const int russian = !strcasecmp(country, "RU") && d->kind != BYTES;     /* bytes have no Cyrillic letters */
+    int other = !russian && !strcasecmp(country, "RU");
+    for (size_t i = 0; i < sizeof others / sizeof *others; ++i) other |= !strcasecmp(country, others[i]);
+    if (other) { change_other(d, file); return; }
+    for (size_t i = 0; i < sizeof texts / sizeof *texts; ++i) {
+        const wchar16 *text = russian ? texts[i].russian : texts[i].english;
+        if (!strcmp(texts[i].file, file)) set(d, texts[i].section, texts[i].key, text, length_of(text));
+    }
+}
+
+static void change_file(const char *game, const char *data, const char *file, const char *country)
+{
+    char path[300];
     document d;
-    snprintf(path, sizeof path, "%s" FILE_NAME, game);
+    snprintf(path, sizeof path, "%s%s", game, file);
     if (!load(&d, path)) {
         if (!access(path, F_OK)) { host_log("texts: %s cannot be read\n", path); return; }
         d.room = 2048;
         if (!(d.text = malloc(2 * d.room))) return;
     }
-    country_of(game, country);
-    change(&d, country);
+    change(&d, file, country);
     size_t size = 0, old_size = 0;
-    uint8_t *changed = stored(&d, &size);
+    uint8_t *changed = d.length ? stored(&d, &size) : NULL;
     free(d.text);
     if (!changed) return;
-    snprintf(path, sizeof path, "%s/System", data);
-    mkdir(path, 0777);
-    snprintf(path, sizeof path, "%s" FILE_NAME, data);
+    snprintf(path, sizeof path, "%s%s", data, file);
     uint8_t *old = read_all(path, &old_size);
     if (!old || old_size != size || memcmp(old, changed, size)) {       /* the usual start writes nothing */
         FILE *f = fopen(path, "wb");
@@ -207,4 +218,14 @@ void texts_start(const char *game, const char *data)
     }
     free(old);
     free(changed);
+}
+
+void texts_start(const char *game, const char *data)
+{
+    char folder[300], country[3];
+    snprintf(folder, sizeof folder, "%s/System", data);
+    mkdir(folder, 0777);
+    country_of(game, country);
+    change_file(game, data, MENUS, country);
+    change_file(game, data, GAME, country);
 }
