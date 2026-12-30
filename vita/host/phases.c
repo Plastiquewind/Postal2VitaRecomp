@@ -175,7 +175,7 @@ void phases_give(const char *class)
 
 void mesh_checks_measure(uint32_t level);     /* mesh_checks.c */
 #ifdef PHASES
-extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before, mesh_checks_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
+extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before, mesh_checks_as_before, rooms_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int hud_tree_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
@@ -619,6 +619,7 @@ void phases_place(const char *text)
 }
 
 extern uint32_t key_events[8];              /* of_class.c */
+static void movers_report(uint32_t n);
 static void report(void)
 {
     const uint32_t n = frames, all = (uint32_t)((host_ticks_us() - since) / n);
@@ -642,6 +643,7 @@ static void report(void)
         host_log("  one lookup at best %u ns\n", (unsigned)((host_ticks_us() - t) / 64));
     }
     if (on) script_report(n);
+    if (on) movers_report(n);
     frame_report();
     shots_report();
     host_log("  key events by action: %u %u %u %u %u\n", (unsigned)(key_events[0] / n), (unsigned)(key_events[1] / n), (unsigned)(key_events[2] / n), (unsigned)(key_events[3] / n), (unsigned)(key_events[4] / n));
@@ -659,12 +661,12 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = mesh_checks_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = mesh_checks_as_before = rooms_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else if (going == 18) hud_edges_as_before = next; else mesh_checks_as_before = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else if (going == 18) hud_edges_as_before = next; else if (going == 19) mesh_checks_as_before = next; else rooms_as_before = next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
@@ -716,6 +718,33 @@ uint64_t phase_step(int next)
     return now * 1000u;
 }
 
+/* AActor::UpdateRenderData by class of the actor: which ones are dear, and how much of it is the search for rooms (fast_updates.c). */
+#define MOVERS 64
+static struct { uint32_t class, times, us, most, rooms_us; } movers[MOVERS];
+uint32_t rooms_us;
+static void mover_took(uint32_t class, uint32_t took, uint32_t in_rooms)
+{
+    int i = 0;
+    while (i < MOVERS - 1 && movers[i].class && movers[i].class != class) ++i;
+    if (!movers[i].class) movers[i].class = class;
+    ++movers[i].times; movers[i].us += took; movers[i].rooms_us += in_rooms;
+    if (took > movers[i].most) movers[i].most = took;
+}
+static void movers_report(uint32_t n)
+{
+    for (int k = 0; k < 6; ++k) {
+        int best = 0;
+        for (int i = 1; i < MOVERS; ++i) if (movers[i].us > movers[best].us) best = i;
+        if (movers[best].us / n < 20) break;
+        char name[64];
+        object_name(name, movers[best].class);
+        host_log("  MOVED %s: %u us a frame, %u of them for rooms; %u times in %u frames, at most %u us\n", name, (unsigned)(movers[best].us / n),
+                 (unsigned)(movers[best].rooms_us / n), (unsigned)movers[best].times, (unsigned)n, (unsigned)movers[best].most);
+        movers[best].us = 0;
+    }
+    memset(movers, 0, sizeof movers);
+}
+
 /* A part inside itself counts as one: only the outermost call is timed. */
 static void run(int part, recomp_func_t original)
 {
@@ -732,6 +761,7 @@ static void run(int part, recomp_func_t original)
     float line_length = 0;
     if (lines) { for (int i = 0; i < 3; ++i) { const float d = MEMF(g_esp + 8 + 4 * i) - MEMF(g_esp + 20 + 4 * i); line_length += d * d; } line_length = sqrtf(line_length); }
     const float radius = nearby ? MEMF(g_esp + 20) : 0;
+    const uint32_t mover = part == PART_sub_983BA900 ? CLASS(g_ecx) : 0, rooms_before = rooms_us;
     const uint32_t function = part == PART_sub_98056D80 ? ARG(0) : 0;
     if (part == PART_sub_983E3DE0) root = DRAWING;
     else if (part == PART_sub_9840BF70) root = UPDATE;
@@ -752,6 +782,7 @@ static void run(int part, recomp_func_t original)
     if (shoots) shot_done();
     if (lines) line_took(asked, line_flags, line_wide, line_length, (uint32_t)took);
     if (nearby) near_took(asked, radius, g_eax, (uint32_t)took);
+    if (mover) mover_took(mover, (uint32_t)took, rooms_us - rooms_before);
     open[part] = 0;
     if (function) { script_took(function, took); frame_script(function, took); }
     this_frame.itself[root][part] += (uint32_t)(took - stack[depth].inner); ++this_frame.calls[root][part];

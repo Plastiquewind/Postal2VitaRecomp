@@ -921,7 +921,7 @@ Of the other long frames in these logs, those with 500 ms in `Viewport::Present`
 actors with 57 ms is mostly the measuring build, which does it a second time to compare. Real ones that are left: a weapon used for the first time (79 ms, 54 of them for the heads of five sounds) and textures on
 their way to the screen (`Viewport::Unlock`, 33 ms, once 128).
 
-## The heads of sounds, read ahead (30 December; not yet measured on the console)
+## The heads of sounds, read ahead (runs 158 to 165, 30 December)
 
 What was left of a sound heard for the first time were the requests for its head and for what follows the samples, up to three for each sound. A weapon used for the first time has several such sounds in one
 frame: 54 ms for five of them in run 154, 20 to 27 ms for three or four in run 156.
@@ -933,8 +933,32 @@ copied. What people say is left out: that is some 4,500 of the 4,934 sounds in `
 On the PC it was 442 sounds and 585 KB in `suburbs-3`, 397 and 541 KB in `Police`, 380 and 500 KB in `EastMall`, 375 and 477 KB in `parade`. The check build compared what the game got from there with the files, in fights with
 several weapons in these four levels and across a change from `suburbs-3` to `EastMall`: none wrong. The samples that come later were compared too: none wrong.
 
-Not measured: anything on the console, because its file transfer did not work that day. That is the time saved, the time until all heads are there after a load, and whether the reading is felt in the
-first seconds of a level. A weapon used before its heads are there costs what it did before. The command `do oldheads` brings the old way back for a comparison.
+On the Vita (run 158, `suburbs-3`) all 444 heads, 600 KB, were there 1.7 s after the reading began. The search through 83,000 objects took 37 ms, spread over some 40 pictures.
+
+A gain in frame time is not shown. In runs 158 (new) and 158o (`do oldheads`) five weapons were given and fired, but few new sounds came up: the slowest shot took 55 ms in the one and 51 ms in the other,
+and both read about 8 ms from the card in it. Which sound that was, and why its head was not there, was not looked into. In the fights of runs 159 to 165 some 100 pieces of a run came from the heads and some 150 were still
+read from the card. What people say is among the latter, as it is left out on purpose; how much of them it is was not counted.
+
+## Tracers, and what did not help (runs 159 to 165, 30 December)
+
+The same view of the street in `suburbs-3`, without a fight and in one, with all parts timed (run 160): 40 and 59 ms, although the fight was out of sight. The 19 ms are spread over some thirty parts. The largest was
+`AActor::UpdateRenderData`, 0.5 ms before and 4.0 in the fight.
+
+**Tracers.** Most of that was `BulletTracer`: its box reaches from the gun to where the bullet went, through up to 750 rooms of the level, and one search for them took 2.5 ms. Clouds of particles whose box measures more than 50 m
+(the three sides together) now get no rooms, and the engine takes them down the level's tree when it draws, as it does with every object that is in no room. For all others, a room that was found already is
+recognized by a mark and no longer by a search through the list (`fast_updates.c`).
+
+In turns of 8 frames within one fight (`do trial 20`, run 165, 8 rounds of 60 frames each way): 60.0 ms a frame instead of 62.7, faster in all 8. The check build asked the original too, some 85,000 times in fights in `suburbs-3`, `EastMall`,
+`parade` and `Police`: no other answer. Tracers were not compared, as they have no rooms on purpose, and whether they look the same was not checked in pictures.
+
+**Tried and taken out again:**
+
+- **People and what they carry, every second frame** while frames take longer than 34 ms, in sight too (run 159). 0.5 to 1 ms in the fight, less than the rounds differ among themselves, and people would move less smoothly.
+- **Rooms kept** while an actor stays in a somewhat larger box (runs 161 and 162). The lists were right, but the walk through the level's tree took 19 ms instead of 7, even without a fight.
+- **24 voices instead of 64** (`Channels`, run 162). All of them are in use in either case. An update of the sound took 7.6 ms instead of 8.1, in every third frame; the mixer on the third core 1.9 instead of 4.9 of every 23 ms.
+
+Also looked at: the view ends at the fog already, at 30 m, so nothing behind it is walked through. The walk through the tree takes 5 to 7 ms in the street for some 300 to 900 nodes and 500 to 1,300 walls.
+A fight is still at 55 to 65 ms.
 
 ## Saving a game
 

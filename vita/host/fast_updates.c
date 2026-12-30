@@ -1,7 +1,8 @@
 /* Three questions that the updates of moving objects ask again and again:
  *   - in which rooms of the level a box is (UModel::BoxLeaves, 98417CF0 with 98417E30). What this needs of a node of the level's tree lies in three lines
  *     of the cache there, and a cloud of particles goes through hundreds of nodes. So the tree is kept a second time, one line a node, without the
- *     branches that lead to no room, and in the order in which it is walked,
+ *     branches that lead to no room, and in the order in which it is walked. A bullet's tracer has a box of up to 750 rooms; it gets none, and the
+ *     engine takes it down the tree when it draws, as it does with every object that is in no room,
  *   - which volume a place is in (ALevelInfo::GetPhysicsVolume, 983FED90): the volumes of the list are kept together here with their planes,
  *     and are looked at anew every so often. So a volume that moves or changes its rank is known a little later,
  *   - which animation has a name (USkeletalMeshInstance::GetAnimNamed, 98497080): it is remembered, and checked before it is given.
@@ -11,7 +12,7 @@
 #include <arm_neon.h>
 #include <malloc.h>
 
-int updates_as_before, trees_as_before;     /* the trials in phases.c */
+int updates_as_before, trees_as_before, rooms_as_before;     /* the trials in phases.c */
 
 #ifdef P2_SCENE_CHECK_BUILD
 static void compared(int which, int same)
@@ -34,9 +35,24 @@ void __wrap_sub_98417CF0(void);
 #define ROOMS 0x70u
 #define NONE 0xFFFFFFFFu
 #define ADD_ROOM 0x9822AE52u                /* TArray<int>::AddUniqueItem */
-#define MOST_ROOMS 256u
+#define MOST_ROOMS 1024u
 typedef struct { uint32_t nodes, count; float middle[3], half[3]; uint32_t rooms[MOST_ROOMS]; } box_rooms;
 
+/* Puts the room on the list if it is not there yet. */
+#define MARKS 0x10000u
+static uint32_t marks[MARKS], this_box;     /* by room: the question in which it was found last */
+static inline void add_room(box_rooms *b, uint32_t room)
+{
+    if (room < MARKS && !rooms_as_before) {
+        if (marks[room] == this_box) return;
+        marks[room] = this_box;
+    } else {
+        uint32_t k = 0;
+        while (k < b->count && b->rooms[k] != room) ++k;
+        if (k < b->count) return;
+    }
+    if (b->count < MOST_ROOMS) b->rooms[b->count++] = room;
+}
 static void rooms_below(box_rooms *b, uint32_t index)
 {
     for (;;) {
@@ -53,11 +69,7 @@ static void rooms_below(box_rooms *b, uint32_t index)
                     if (!(distance > -reach)) { next = child; break; }
                     rooms_below(b, child);
                 }
-            } else if (room != NONE) {
-                uint32_t k = 0;
-                while (k < b->count && b->rooms[k] != room) ++k;
-                if (k == b->count && b->count < MOST_ROOMS) b->rooms[b->count++] = room;
-            }
+            } else if (room != NONE) add_room(b, room);
         }
         if (next == NONE) return;
         index = next;
@@ -107,12 +119,6 @@ static int small_ready(uint32_t model)
     host_log("rooms: %u of %u nodes lead to one, %u KB\n", (unsigned)small.used, (unsigned)count, (unsigned)(count * sizeof *small.tree >> 10));
     return 1;
 }
-static inline void add_room(box_rooms *b, uint32_t room)
-{
-    uint32_t k = 0;
-    while (k < b->count && b->rooms[k] != room) ++k;
-    if (k == b->count && b->count < MOST_ROOMS) b->rooms[b->count++] = room;
-}
 /* The same questions with the same operations as in rooms_below(). */
 static void small_below(box_rooms *b, uint32_t index)
 {
@@ -137,14 +143,43 @@ static void small_below(box_rooms *b, uint32_t index)
 }
 #define ADD_ITEMS 0x9886B130u               /* Engine's import: FArray::Add(how many, size of one) */
 
+/* AActor::UpdateRenderData (983BA900) asks for an actor that moved. Its frame is known by the handler for exceptions that it sets up, and by where
+ * the list is that it wants filled; EDI is the actor. */
+#define ASKER_HANDLER 0x9853BD02u
+#define LARGE 4000.0f                       /* 50 m, the three sides together */
+static int large_cloud(uint32_t list, const float box[6])
+{
+    if (list != g_ebp - 0x64 || MEM32(g_ebp - 8) != ASKER_HANDLER || MEM8(g_edi + 0x3F) != 0xA) return 0;      /* drawn as particles */
+    return (box[3] - box[0]) + (box[4] - box[1]) + (box[5] - box[2]) > LARGE;
+}
+
 /* (the list that is given back, six numbers and whether they are valid), 20 bytes off the stack */
+#ifdef PHASES
+extern uint32_t rooms_us;                   /* phases.c: what this takes */
+static void rooms_of_box(void);
 void __wrap_sub_98417CF0(void)
+{
+    const uint64_t began = host_ticks_us();
+    rooms_of_box();
+    rooms_us += (uint32_t)(host_ticks_us() - began);
+}
+static void rooms_of_box(void)
+#else
+void __wrap_sub_98417CF0(void)
+#endif
 {
     static box_rooms b;
     if (updates_as_before) { __real_sub_98417CF0(); return; }
     const uint32_t model = g_ecx, list = ARG(0);
     float box[6];
     memcpy(box, GPTR(g_esp + 8), sizeof box);
+    if (!rooms_as_before && large_cloud(list, box)) {
+        MEM32(list) = MEM32(list + 4) = MEM32(list + 8) = 0;
+        g_eax = list;
+        g_esp += 4 + 0x20;
+        return;
+    }
+    if (!++this_box) { memset(marks, 0, sizeof marks); this_box = 1; }
     b.count = 0;
     b.nodes = MEM32(model + NODES);
     for (int i = 0; i < 3; ++i) { b.half[i] = (box[i + 3] - box[i]) * 0.5f; b.middle[i] = box[i] + b.half[i]; }
