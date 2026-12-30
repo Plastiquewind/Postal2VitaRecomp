@@ -873,6 +873,19 @@ looked at the sky in that fight, so its frame times say nothing about a usual on
 
 Fetching the memory of objects ahead with the third processor (run 147) gave nothing that could be measured, and was taken out again.
 
+## Icons and numbers in a fight (run 152, 30 December)
+
+`hud_again.c` kept the pictures only when two frames in a row were the same, but the red edges after a hit fade in every frame, so the script ran each time while they
+showed. Their color is now worked out by hand from the time that is left. The bar in the badge of the wanted level may lag behind by up to three frames, as the badge did already.
+
+The check build compared with the script in `suburbs-3`, `EastMall` and `Police`. Nobody hits the player in the PC tests, so the step `hurt` of `scenario.c` sets the times of the edges and the wanted
+level: 1,527 edges, none in another color. The bar was up to 22 pixels off for those frames, when the level jumped.
+
+On the Vita in `suburbs-3`, hunted by the police, both ways took turns (`do trial 18`), and `P2HUD.DrawHUD` itself was timed: 1.4 ms a frame instead of 2.2, faster in 8 of 8 rounds. The kept pictures were
+drawn in 60 to 75 % of the frames instead of 37 to 65 %. In whole frames of 43 to 59 ms the gain does not show. Without a fight nothing changed: 1.0 ms.
+
+What is left of `AWWrapHUD.PostRender`, 2.8 ms in the quiet street and 3 to 4 ms in the fight, with the tree's own clock in it: the weapon in hand 1.3 to 1.9 ms, which moves in every frame, `DrawHUD`, and some 0.3 ms of small scripts.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

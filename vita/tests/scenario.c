@@ -5,6 +5,7 @@
  * `tap X Y` touches the screen for 50 ms, `finger X Y` puts a finger down, `finger` lifts it; `swipe FROM TO MS` moves one over the back.
  * `give CLASS` gives the player a weapon, as Inventory.RifleWeapon; `state` shows the states of the player and of rifles.
  * `go X Y Z YAW` puts the player there, looking that way (0 to 65535).
+ * `hurt` shows the red edges of a hit from all sides, one after the other, and the badge of the wanted level.
  * `core 1` draws in the game's thread, `core 2` in the second one (second_core.c).
  * `small` compares tools/small_calls.h with the original functions.
  * `touch DRAWINGS` records what the renderer and the rest both touch (touch.c, tools/touch_record.py).
@@ -22,6 +23,21 @@
 #define FNAME_NEW 0x98002653u                   /* FName::FName(text, how) */
 #define FIND_FUNCTION 0x98001FAFu               /* UObject::FindFunctionChecked(name, global) */
 #define PROCESS_EVENT 0x98002DF1u               /* UObject::ProcessEvent(function, arguments, result) */
+
+/* As if someone had hit the player and the police were after him (P2Player.HurtBarTime, GameState.CopRadioTime). */
+static void hurt(void)
+{
+    static uint32_t which;
+    uint32_t level;
+    const uint32_t player = far_ticks_player(&level), time = object_variable("P2Player", "HurtBarTime"), game = object_variable("LevelInfo", "Game");
+    const uint32_t state = object_variable("P2GameInfoSingle", "TheGameState"), wanted = object_variable("GameState", "CopRadioTime"), most = object_variable("GameState", "CopRadioMax");
+    if (!player || !time || !game || !state || !wanted || !most) { host_log("hurt: %X %X %X %X %X %X\n", (unsigned)player, (unsigned)time, (unsigned)game, (unsigned)state, (unsigned)wanted, (unsigned)most); return; }
+    MEMF(player + time + 4 * (which % 5)) = 1;
+    if (which % 3 == 0) MEMF(player + time + 4 * ((which + 2) % 5)) = 1;
+    ++which;
+    const uint32_t of = MEM32(MEM32(MEM32(MEM32(level + 0x2C)) + game) + state);
+    if (of) MEMF(of + wanted) = MEMF(of + most) * (float)(1 + which * 7 % 10) / 10;
+}
 
 static host_pad pad;
 int host_pad_read(host_pad *out)
@@ -198,6 +214,7 @@ void scenario_frame(void)
     else if (!strncmp(step, "go ", 3)) phases_go(step + 3);
     else if (!strncmp(step, "give ", 5)) phases_give(step + 5);
     else if (!strcmp(step, "small")) small_calls_test();
+    else if (!strcmp(step, "hurt")) hurt();
     else if (!strcmp(step, "record")) put_counts_aside();
     else if (!strncmp(step, "touch ", 6)) { if (touch_start) touch_start((uint32_t)atoi(step + 6)); }
     else if (!strncmp(step, "pad", 3)) hold(step + 3);
