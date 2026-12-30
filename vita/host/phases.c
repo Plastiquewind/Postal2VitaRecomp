@@ -179,6 +179,7 @@ extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_
 static int hud_tree_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
+extern int sound_heads_as_before;           /* sound_heads.c; the command `oldheads` */
 /* A line for the game's console, as "SwitchWeapon 2". */
 void phases_command(const char *command)
 {
@@ -193,6 +194,7 @@ void phases_command(const char *command)
 #ifdef FIGHTS
     if (!strcmp(command, "kill")) { kill_one(0); return; }
     if (!strcmp(command, "blast")) { kill_one(1); return; }
+    if (!strcmp(command, "oldheads")) { sound_heads_as_before = 1; host_log("sound heads: read from the card, as before\n"); return; }
     if (!strcmp(command, "cars")) { kill_one(2); return; }
     if (!strcmp(command, "meshes")) { if (far_ticks_player(&level)) mesh_checks_measure(level); return; }
     if (!strncmp(command, "survey ", 7)) { survey = atoi(command + 7); return; }

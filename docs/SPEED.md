@@ -921,6 +921,21 @@ Of the other long frames in these logs, those with 500 ms in `Viewport::Present`
 actors with 57 ms is mostly the measuring build, which does it a second time to compare. Real ones that are left: a weapon used for the first time (79 ms, 54 of them for the heads of five sounds) and textures on
 their way to the screen (`Viewport::Unlock`, 33 ms, once 128).
 
+## The heads of sounds, read ahead (30 December; not yet measured on the console)
+
+What was left of a sound heard for the first time were the requests for its head and for what follows the samples, up to three for each sound. A weapon used for the first time has several such sounds in one
+frame: 54 ms for five of them in run 154, 20 to 27 ms for three or four in run 156.
+
+After a level has been loaded the game's thread now goes through the engine's objects, 2,000 in each picture, and writes down the sounds that were not read yet. The thread on the third core that reads samples
+gets their heads and ends when it has nothing else to do, and rests 2 ms after each (`sound_heads.c`). A sound whose rest is below 12 KB is read whole. When the game asks for a head that is there, it is
+copied. What people say is left out: that is some 4,500 of the 4,934 sounds in `suburbs-3`, and they come one at a time.
+
+On the PC it was 442 sounds and 585 KB in `suburbs-3`, 397 and 541 KB in `Police`, 380 and 500 KB in `EastMall`, 375 and 477 KB in `parade`. The check build compared what the game got from there with the files, in fights with
+several weapons in these four levels and across a change from `suburbs-3` to `EastMall`: none wrong. The samples that come later were compared too: none wrong.
+
+Not measured: anything on the console, because its file transfer did not work that day. That is the time saved, the time until all heads are there after a load, and whether the reading is felt in the
+first seconds of a level. A weapon used before its heads are there costs what it did before. The command `do oldheads` brings the old way back for a comparison.
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went

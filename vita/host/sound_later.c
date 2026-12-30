@@ -33,16 +33,21 @@ static void wide(const job *j)              /* bytes at the end of the room beco
     const uint8_t *from = (const uint8_t *)j->samples + n;
     for (uint32_t i = 0; i < n; ++i) j->samples[i] = (int16_t)((from[i] - 128) * 256);
 }
-static void read_one(job *j)
+int sound_later_open(const char *path)
 {
     static char open_path[900];
     static int fd = -1;
-    const uint64_t began = host_ticks_us();
-    if (fd < 0 || strcmp(open_path, j->path)) {
+    if (fd < 0 || strcmp(open_path, path)) {
         if (fd >= 0) close(fd);
-        fd = open(j->path, O_RDONLY);
-        snprintf(open_path, sizeof open_path, "%s", j->path);
+        fd = open(path, O_RDONLY);
+        snprintf(open_path, sizeof open_path, "%s", path);
     }
+    return fd;
+}
+static void read_one(job *j)
+{
+    const uint64_t began = host_ticks_us();
+    const int fd = sound_later_open(j->path);
     const uint32_t samples = j->frames * (uint32_t)j->channels;
     uint8_t *to = (uint8_t *)j->samples + (j->width == 2 ? 0 : samples) + j->had;
     uint32_t n = 0;
@@ -71,14 +76,25 @@ static void read_all(void)
 {
     for (;;) {
         gate_wait(&to_read);
-        read_one(&jobs[done % JOBS]);
-        __atomic_store_n(&done, done + 1, __ATOMIC_RELEASE);
+        for (;;) {                          /* a sound that is wanted now goes before the heads of others */
+            if (__atomic_load_n(&given, __ATOMIC_ACQUIRE) != done) {
+                read_one(&jobs[done % JOBS]);
+                __atomic_store_n(&done, done + 1, __ATOMIC_RELEASE);
+            } else if (sound_heads_next()) sound_wait(2000);        /* the game may want something from the card */
+            else break;
+        }
     }
 }
+int sound_later_start(void)
+{
+    if (!reader) { gate_new(&to_read, 0); reader = sound_thread("sounds", read_all, 0) ? 1 : -1; }
+    return reader > 0;
+}
+void sound_later_wake(void) { gate_open(&to_read); }
 
 void sound_later_read(const files_gap *gap, int16_t *samples, uint32_t data, uint32_t bytes, int width, int channels, volatile int *waits)
 {
-    if (!reader) { gate_new(&to_read, 0); reader = sound_thread("sounds", read_all, 0) ? 1 : -1; }
+    sound_later_start();
     while (given - __atomic_load_n(&done, __ATOMIC_ACQUIRE) == JOBS) sound_wait(500);
     job direct, *j = reader > 0 ? &jobs[given % JOBS] : &direct;
     *j = (job){.at = gap->at, .samples = samples, .frames = bytes / (uint32_t)(width * channels), .had = gap->to - data, .size = gap->size,
@@ -101,6 +117,7 @@ void sound_later_report(void)
     if (compared) host_log("CHECK sounds read beside the game: %u, %u wrong\n", (unsigned)compared, (unsigned)wrong);
 #endif
     read_us = read_kb = read_most = reads = 0;
+    sound_heads_report();
 }
 
 /* USound::GetDuration, which the scripts ask for each line that somebody says */

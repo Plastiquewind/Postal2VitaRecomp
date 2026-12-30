@@ -9,6 +9,7 @@
 #include "picture_size.h"
 #include "corners.h"
 #include "blocks.h"
+#include "sound_later.h"
 
 #define METHOD_(name, count) WINAPI_AS(name, #name, count)
 #define ANSWER_(name, count, value) METHOD_(name, count) { return (uint32_t)(value); }
@@ -351,6 +352,7 @@ METHOD_(dev_Present, 5)
     gpu_present(back_buffer);
     if (d3d8_frames == 5) blocks_started();
     blocks_picture();
+    sound_heads_picture();
     return 0;
 }
 METHOD_(dev_GetBackBuffer, 4) { ++back_buffer->o.references; MEM32(ARG(3)) = ADDRESS(back_buffer); return 0; }
