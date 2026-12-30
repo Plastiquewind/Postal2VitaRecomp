@@ -3,6 +3,7 @@
  * `pad BUTTONS LEFT_X LEFT_Y RIGHT_X RIGHT_Y TRIGGERS`, which holds the controller so until the next such step: buttons in hexadecimal as in
  * input.h, sticks from -100 to 100, triggers 1 left, 2 right. Without numbers, everything is let go.
  * `tap X Y` touches the screen for 50 ms, `finger X Y` puts a finger down, `finger` lifts it; `swipe FROM TO MS` moves one over the back.
+ * `blast` blows up the nearest car, `cars` lists them, `meshes` tries lines around every static mesh of the level (mesh_checks.c); these work on the console too, as `do blast`.
  * `give CLASS` gives the player a weapon, as Inventory.RifleWeapon; `state` shows the states of the player and of rifles.
  * `go X Y Z YAW` puts the player there, looking that way (0 to 65535).
  * `hurt` shows the red edges of a hit from all sides, one after the other, and the badge of the wanted level.

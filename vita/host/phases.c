@@ -100,9 +100,9 @@ static int is_one(uint32_t class, const char *name)
     }
     return 0;
 }
-static void kill_one(void)
+static void kill_one(int car)               /* the nearest person dies, or the nearest car blows up */
 {
-    static const wchar16 died[] = {'D','i','e','d',0};
+    static const wchar16 died[] = {'D','i','e','d',0}, hurt[] = {'T','a','k','e','D','a','m','a','g','e',0};
     static uint32_t health, damage, loads;
     uint32_t level, player = far_ticks_player(&level), pawn = player ? MEM32(player + 0x268) : 0, nearest = 0, name = 0;
     if (!pawn) return;
@@ -122,19 +122,29 @@ static void kill_one(void)
     float best = 0;
     for (uint32_t i = 0, n = MEM32(level + 0x30); i < n; ++i) {
         const uint32_t a = MEM32(MEM32(level + 0x2C) + 4 * i);
-        if (!a || a == pawn || (MEM32(a + 0x28) & 0x10) || !is_one(CLASS(a), "PersonPawn") || (int32_t)MEM32(a + health) <= 0 || !MEM32(a + 0x18)) continue;
+        if (!a || a == pawn || (MEM32(a + 0x28) & 0x10) || !MEM32(a + 0x18)) continue;
+        if (car) {
+            char text[64];
+            object_name(text, CLASS(a));
+            if (!strstr(text, "Car") && !strstr(text, "Vehicle") && !strstr(text, "Explod")) continue;
+            if (car == 2) { host_log("car: %s at %.0f %.0f %.0f\n", text, (double)MEMF(a + 0xE0), (double)MEMF(a + 0xE4), (double)MEMF(a + 0xE8)); continue; }
+        } else if (!is_one(CLASS(a), "PersonPawn") || (int32_t)MEM32(a + health) <= 0) continue;
         float d = 0;
         for (uint32_t k = 0; k < 3; ++k) { const float e = MEMF(a + 0xE0 + 4 * k) - MEMF(pawn + 0xE0 + 4 * k); d += e * e; }
         if (!nearest || d < best) { nearest = a; best = d; }
     }
     if (!nearest || !damage || !health) { host_log("kill: nobody\n"); return; }
-    const uint32_t naming[2] = {ADDRESS(died), 1};
+    const uint32_t naming[2] = {ADDRESS(car ? hurt : died), 1};
     g_ecx = ADDRESS(&name);
     guest_call(FNAME_NEW, 2, naming, 1);
     const uint32_t finding[2] = {name, 0};
     g_ecx = nearest;
     const uint32_t function = guest_call(FIND_FUNCTION, 2, finding, 1);
     uint32_t parameters[32] = {player, damage, MEM32(nearest + 0xE0), MEM32(nearest + 0xE4), MEM32(nearest + 0xE8)};
+    if (car) {
+        const uint32_t hit[] = {5000, pawn, MEM32(nearest + 0xE0), MEM32(nearest + 0xE4), MEM32(nearest + 0xE8), 0, 0, 0, damage};
+        memcpy(parameters, hit, sizeof hit);
+    }
     const uint32_t event[3] = {function, ADDRESS(parameters), 0};
     host_log("kill: %.0f away\n", sqrtf(best));
     g_ecx = nearest;
@@ -163,8 +173,9 @@ void phases_give(const char *class)
     guest_call(PROCESS_EVENT, 3, event, 1);
 }
 
+void mesh_checks_measure(uint32_t level);     /* mesh_checks.c */
 #ifdef PHASES
-extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
+extern int scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before, mesh_checks_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int hud_tree_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
 #endif
@@ -180,7 +191,10 @@ void phases_command(const char *command)
     if (!strncmp(command, "fight ", 6)) { fight = command[6] == '1'; return; }
 #endif
 #ifdef FIGHTS
-    if (!strcmp(command, "kill")) { kill_one(); return; }
+    if (!strcmp(command, "kill")) { kill_one(0); return; }
+    if (!strcmp(command, "blast")) { kill_one(1); return; }
+    if (!strcmp(command, "cars")) { kill_one(2); return; }
+    if (!strcmp(command, "meshes")) { if (far_ticks_player(&level)) mesh_checks_measure(level); return; }
     if (!strncmp(command, "survey ", 7)) { survey = atoi(command + 7); return; }
     if (!strncmp(command, "setting ", 8)) { survey_set(atoi(command + 8)); return; }
     if (!strcmp(command, "people")) { survey_people(); return; }
@@ -249,8 +263,6 @@ void phases_install(void) {}
     X(sub_984807B0, "AActor::ProcessState") \
     X(sub_98402B10, "SpawnActor") \
     X(sub_984B5280, "mesh: table") \
-    X(sub_984B4850, "scene: planes of a triangle") \
-    X(sub_984B6380, "scene: mesh, part of its tree") \
     X(sub_98A85360, "WindowsViewport::Lock") \
     X(sub_98A874A0, "WindowsViewport::Unlock") \
     X(sub_983C1DC0, "Viewport::Lock") \
@@ -645,12 +657,12 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = mesh_checks_as_before = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else hud_edges_as_before = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else if (going == 18) hud_edges_as_before = next; else mesh_checks_as_before = next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);

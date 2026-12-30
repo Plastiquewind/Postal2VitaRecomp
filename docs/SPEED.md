@@ -886,6 +886,41 @@ drawn in 60 to 75 % of the frames instead of 37 to 65 %. In whole frames of 43 t
 
 What is left of `AWWrapHUD.PostRender`, 2.8 ms in the quiet street and 3 to 4 ms in the fight, with the tree's own clock in it: the weapon in hand 1.3 to 1.9 ms, which moves in every frame, `DrawHUD`, and some 0.3 ms of small scripts.
 
+## Finding a way past a wrecked car (runs 154 to 157, 30 December)
+
+The longest frame in play that the logs of runs 145 to 152 show, 1,174 ms in run 148, came when a car blew up near the player: 988 ms of it went into 882 checks of static meshes. A person who
+looks for a way past the wreck tries some 500 small moves in one frame, and each asks whether a box of the person's size meets the wreck's triangles.
+
+For an actor that is not `bStatic` the engine keeps none of the triangles it has turned into the world, since the actor could have moved. It made each one again for every check, and its corners twice.
+`mesh_checks.c` now does the walk through the mesh and the test of a triangle by hand, and keeps the triangles of the last 8 such actors for as long as their matrix stays the same.
+
+The check build did both on the same question and compared hit, time, direction, triangle and material: 136,000 checks around every static mesh of `suburbs-3`, `EastMall` and `Police` that stops the player,
+half of those that can move turned a little in between, and 45,500 in a fight next to cars blown up in `suburbs-3`. None were different.
+
+On the Vita in `suburbs-3`, the time of one check:
+
+| | new | as before |
+| --- | --- | --- |
+| 701 meshes that stay, 32 checks each (run 154, earlier version) | 0.20 ms, dearest mesh 2.3 | 0.50 ms, dearest 5.8 |
+| 294 meshes that can move, 32 checks each (run 154, earlier version) | 0.53 ms, dearest 3.2 | 3.27 ms, dearest 18.3 |
+| in a fight next to a wreck, only the walk (run 156) | 0.19 to 0.31 ms, at most 1.7 | 1.4 to 1.9 ms, at most 6.3 |
+
+Whole frames, both ways in turns of 8 frames within one run (`do trial 19`):
+
+| Fight, hunted by the police | new | as before | faster in |
+| --- | --- | --- | --- |
+| next to a wreck | 56.6 ms | 71.2 ms | 10 of 10 rounds |
+| at another place | 57.0 ms | 59.8 ms | 7 of 8 rounds |
+
+The earlier version emptied the engine's table each time a moving actor was checked, by thin lines too, and in 4 of 4 rounds its frames were longer than the original's, by 2 to 11 ms. That was not looked into further; the final
+version does not touch the table's marks.
+
+Not measured: the frame of 1.2 s itself, which did not come again. At the new cost of a check its 988 ms would be about 200 ms or less, so it can still be felt.
+
+Of the other long frames in these logs, those with 500 ms in `Viewport::Present` come about as often as the tests take pictures (4, 7 and 12 pictures, 3, 9 and 13 such frames), and the clean-up of dead
+actors with 57 ms is mostly the measuring build, which does it a second time to compare. Real ones that are left: a weapon used for the first time (79 ms, 54 of them for the heads of five sounds) and textures on
+their way to the screen (`Viewport::Unlock`, 33 ms, once 128).
+
 ## Saving a game
 
 The engine writes 16 MB, 4 KB at a time. `files.c` puts the pieces together to 256 KB: about 60 writes instead of 4000, and the autosave at the start of a day went
