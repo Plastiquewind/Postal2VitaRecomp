@@ -31,7 +31,7 @@ WRAPPED = ("sub_9802A540", "sub_9805BAF0", "sub_98965620", "sub_98029D80", "sub_
            "sub_98B741D0", "sub_98B73CB0", "sub_98B73F40", "sub_98B73A20", "sub_98B81220", "sub_98B80F90", "sub_98494180", "sub_982F4FB0", "sub_984003C0", "sub_984010B0", "sub_983FB350", "sub_984F25A0", "sub_984DD110", "sub_983A7C60",
            "sub_98B82F00", "sub_98B82730", "sub_98B85060", "sub_98B83390",
            "sub_983FB7A0", "sub_983FB9C0", "sub_983C8BB0", "sub_98459420", "sub_98476FF0", "sub_983FD680", "sub_98417CF0", "sub_983A7FB0", "sub_983A88C0", "sub_983A65D0",
-           "sub_983A6E80", "sub_984B71B0", "sub_984B6380", "sub_984026B0", "sub_9842AA10", "sub_98AF6050", "sub_98AF7B70", "sub_98AF2D40", "sub_98406250",
+           "sub_983A6E80", "sub_984B71B0", "sub_984B6380", "sub_984026B0", "sub_9842AA10", "sub_98AF6050", "sub_98AF7B70", "sub_98AFA720", "sub_98AF2D40", "sub_98406250",
            "sub_9806D030", "sub_984921F0", "sub_984AE370", "sub_984AE4F0", "sub_98470420", "sub_984703E0", "sub_9835E580", "sub_9835D060", "sub_9846DAB0", "sub_984E9AC0", "sub_984DC230", "sub_98056310", "sub_98057020")
 
 
@@ -107,7 +107,7 @@ def quoted(name, value):
 
 # Less to draw and compute than on the PC; the game's Performance menu changes them (docs/SPEED.md). 80 units are a metre.
 # UsePrecache would load every sound of a level at its start, more than the memory holds.
-VITA_SETTINGS = {"GeneralFogEnd": 2400, "GeneralFogStart": 360, "SliderPawnGoal": 0, "bUseProjectors": False, "UsePrecache": False}
+VITA_SETTINGS = {"GeneralFogEnd": 2000, "GeneralFogStart": 300, "SliderPawnGoal": 0, "bUseProjectors": False, "UsePrecache": False}
 
 
 def lighter(text):

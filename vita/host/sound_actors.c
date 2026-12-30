@@ -8,6 +8,7 @@
 #include "sound.h"
 #include "sound_update.h"
 
+int sound_range_last;                       /* the trial in phases.c */
 #define ACTORS(level) MEM32((level) + 0x2Cu)
 #define COUNT(level) MEM32((level) + 0x30u)
 #define LEVEL_OF(actor) MEM32((actor) + 0x84u)
@@ -120,13 +121,49 @@ void __wrap_sub_98AF7B70(void)
 #ifdef PHASES
     /* what the two ways of sound_update.c take, for a trial */
     static uint32_t us[2], most[2], times[2];
-    const uint32_t took = (uint32_t)(host_ticks_us() - now), way = sound_update_as_before != 0;
+    const uint32_t took = (uint32_t)(host_ticks_us() - now), way = sound_update_as_before || sound_range_last;
     us[way] += took; ++times[way];
     if (took > most[way]) most[way] = took;
     if (times[0] + times[1] < 100) return;
     host_log("SOUND UPDATE new %u us, at most %u, %u times; as before %u, at most %u, %u times\n", (unsigned)(us[0] / (times[0] ? times[0] : 1)), (unsigned)most[0], (unsigned)times[0],
              (unsigned)(us[1] / (times[1] ? times[1] : 1)), (unsigned)most[1], (unsigned)times[1]);
     memset(us, 0, sizeof us); memset(most, 0, sizeof most); memset(times, 0, sizeof times);
+#endif
+}
+
+/* The constant sounds of a place (98AFA720: the list of those that could play, an actor, the level, the listener's place). The game first finds out whether walls are
+ * between a sound and the listener, which takes line checks through the level, and then whether it is near enough. Walls only make its radius smaller, so one that is
+ * out of the whole radius is passed over at once. What the listener carries is always played. */
+#define VIEWPORT 0x2Cu                      /* UALAudioSubsystem */
+#define VIEWER 0x40Cu                       /* the player's controller: whom the camera looks at */
+#define OWNED_BY 0x74u                      /* AActor */
+#define PLACE 0xE0u
+#define RADIUS 0x1ACu
+#define RADIUS_TIMES 0x98AFD28Cu            /* an import: by how much a radius is larger than the number says */
+void __real_sub_98AFA720(void);
+void __wrap_sub_98AFA720(void);
+static int out_of_range(uint32_t audio, uint32_t actor, uint32_t to)
+{
+    const uint32_t viewer = MEM32(MEM32(MEM32(audio + VIEWPORT) + 0x30) + VIEWER);
+    for (uint32_t a = actor; a; a = MEM32(a + OWNED_BY)) if (a == viewer) return 0;
+    const float x = MEMF(actor + PLACE) - MEMF(to), y = MEMF(actor + PLACE + 4) - MEMF(to + 4), z = MEMF(actor + PLACE + 8) - MEMF(to + 8);
+    const float radius = MEMF(actor + RADIUS) * MEMF(MEM32(RADIUS_TIMES));
+    return y * y + x * x + z * z > radius * radius * 1.0001f;
+}
+void __wrap_sub_98AFA720(void)
+{
+    const uint32_t list = ARG(0);
+    const int far = !sound_range_last && out_of_range(g_ecx, ARG(1), ARG(3));
+#ifdef P2_SCENE_CHECK_BUILD
+    static uint32_t asked, passed, wrong;
+    const uint32_t before = MEM32(list + 4);
+    __real_sub_98AFA720();
+    ++asked; passed += (uint32_t)far; wrong += far && MEM32(list + 4) != before;
+    if (asked % 5000 == 0) host_log("CHECK sounds of the place: %u asked, %u out of range, %u of them wrong\n", (unsigned)asked, (unsigned)passed, (unsigned)wrong);
+#else
+    (void)list;
+    if (far) { g_esp += 20; return; }
+    __real_sub_98AFA720();
 #endif
 }
 

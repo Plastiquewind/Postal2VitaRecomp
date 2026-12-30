@@ -18,11 +18,10 @@
 #define PLACE 0xE0u                         /* AActor::Location */
 #define ACTORS 0x2Cu                        /* ULevel: list, count */
 
-enum { SETTINGS = 7, STRETCH = 100, SETTLE = 20, MOST = 256 };
-enum { ALL = 0, NO_PASSERS_BY = -1 };       /* else so many of the nearest people */
+enum { SETTINGS = 4, STRETCH = 100, SETTLE = 20, MOST = 256 };
+enum { ALL = -2, NO_PASSERS_BY = -1 };       /* else so many of the nearest people */
 static const struct { const char *name; float fog; int people; } setting[SETTINGS] = {
-    {"60 m, 8 passers-by", 4800, ALL}, {"no passers-by", 4800, NO_PASSERS_BY}, {"the 20 nearest people", 4800, 20}, {"the 10 nearest people", 4800, 10},
-    {"fog at 40 m", 3200, ALL}, {"fog at 30 m", 2400, ALL}, {"fog at 30 m, no passers-by", 2400, NO_PASSERS_BY}};
+    {"fog at 30 m, as now", 2400, ALL}, {"fog at 25 m", 2000, ALL}, {"fog at 20 m", 1600, ALL}, {"the 10 nearest people", 2400, 10}};
 
 static struct { uint32_t game, fog_end, fog_start, goal, health, controller, asleep, slides, persistent, rendered, seconds, region, zone_end; } at;
 static uint32_t asleep, slides, persistent;  /* their bits */

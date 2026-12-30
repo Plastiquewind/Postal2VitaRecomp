@@ -1038,3 +1038,27 @@ So the walls that `scene_walk.c` finds and a coarse ground were drawn into a pic
 it were the same in 11 views of the four levels, but for the moving water in two of `EastMall`. On the Vita (run 166, `suburbs-3`, both ways in turns in one fight, 9 rounds of 60 frames each): 62.2 ms a frame instead of 54.8, slower in all 9.
 The cover took 7.6 ms, for some 390 walls and the ground, and passing over 24 of 58 objects saved nothing that could be measured. So the cover on another core would not have helped either, and it was taken out again.
 In that view the hidden objects are mostly small meshes that never move. Whether it would pay where many people stand behind a wall was not measured.
+
+## The fog at 25 m, and sounds out of range (runs 168 to 172, 30 December)
+
+**Fog.** `do survey 1` with other settings, in turns in one scene of `suburbs-3`, measuring build, clocks of single functions off. Mean frame in ms; in brackets how many rounds were faster than the fog at 30 m in the same round.
+
+| setting | quiet street, two views, 8 rounds | fight with the pistol, 17 rounds |
+|---|---|---|
+| fog ends at 30 m, the default until now | 35.5 | 49.2 |
+| fog ends at 25 m | 32.8 (8) | 45.6 (15) |
+| fog ends at 20 m | 31.9 (7) | 43.5 (16) |
+| fog at 30 m, only the 10 nearest people awake | 32.8 (7) | 43.9 (14) |
+
+In an earlier run (169, 3 quiet rounds and 9 in a fight) the fog at 20 m together with the 10 nearest people took 29.1 and 39.7 ms, against 38.2 and 51.2 with neither.
+
+The default is now 25 m (`GeneralFogEnd=2000`, `GeneralFogStart=300`). In a picture of the street it hardly differs from 30 m, while 20 m hides the end of the street. People beyond the nearest 10 are not left out: they would vanish
+within the player's sight. Not measured: other levels, and indoors.
+
+**People behind the fog.** 23 of the 38 people awake in that street stand behind the end of the fog. A rule that puts them aside in the game's own way (`GoIntoSliderStasis`) found nobody in `suburbs-3`, `EastMall` and `Police` on the PC:
+most of them sleep already by the game's own rule for those who are not seen, and the others have a name of their own, by which a level can call them. It was taken out again.
+
+**Sounds out of range.** For each constant sound of a place that does not play, the game first asked whether walls are in between, and only then whether it is near enough. Walls make the radius smaller by 0.85 to the power of a square, never larger,
+so `sound_actors.c` looks at the distance first. The check build asked the original as well: 85,000 sounds in `suburbs-3`, `EastMall` and `parade`, 43,000 out of range, none of them wrong. On the Vita (`do trial 21`, fight in `suburbs-3`) an update of the sound
+took about 8.3 ms instead of 8.9, in every third frame, so 0.2 ms a frame. Whole frames were faster in 7 of 10 rounds, which is too little to tell.
+Of the rest of such an update, some 2 ms go into starting sounds and 2 into the voices that play.
