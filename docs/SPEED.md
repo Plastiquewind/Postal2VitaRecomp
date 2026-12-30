@@ -1196,5 +1196,13 @@ The fight of run 194 was heavier in both ways of drawing. The second core needs 
 On the Vita the shop owner, close by, and four directions near the rocks looked the same in the game's picture and in ours (runs 191 and 195). In the street, the picture of ours had the policeman in 2 of 4
 pairs and the game's in 4 of 4; he moves between the two pictures, and the count of pixels above found nobody missing.
 
-**Still missing:** particles, marks on walls, shadows. **Not handled:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, textures
-that move by themselves. No other level was tried, and no crowd or dead body was looked at closely.
+**Flicker (runs 197 to 199).** The clouds stood still, as their moving textures were kept from the first frame, and the sky was drawn in another order than the game's. Both are put right (`moves_now`, and three groups in the
+sky): on the PC 0.14 % and 0.004 % of the sky differ at two places. Windows and painted signs were drawn twice, because their meshes come with their own indices from one direction and with sorted ones from another; 395 such meshes
+are dropped in `suburbs-3`. `soft3d` pictures then agree there but for up to about 10 of 255 in a window. On the Vita the rocks were steady at two places (run 198: 0 of 800 sample points changed from frame to frame). Run 197 proved
+nothing, as the player was never moved. In the street a frame that the game draws for learning still flashed in run 198; whether the last changes end that is not known, as run 199 ended in a fault while the player walked about.
+
+**Parked on 31 December.** The user saw many more glitches, and the first release goes out with the game's own drawing. This renderer is only in builds with `P2_WORLD=1`. Open when it is taken up again: the fault of run 199
+(status 000000F5 at C0A5BA6D, not traced), a crash at the third of six places in a first sweep on the PC that compares the same frame in both ways of drawing (not traced, may be the sweep's own), and what follows.
+
+**Still missing:** particles, marks on walls, shadows. **Not handled:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away.
+No other level was tried, and no crowd or dead body was looked at closely.

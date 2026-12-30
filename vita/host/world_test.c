@@ -213,6 +213,7 @@ static void measure_ball(uint32_t n, const d3d_state *s, const d3d_draw *d)
 
 static uint32_t learning;                   /* how many objects are waited for in this frame */
 static void learn_draw(const d3d_state *s, const d3d_draw *d);
+static void moves_match(void);
 static uint32_t body_waits(void);
 static void body_draw(const d3d_state *s, const d3d_draw *d);
 /* Some of the six directions of the whole-level frame are mirrored, and the engine then turns around which side of a triangle is left out. */
@@ -386,11 +387,18 @@ static const float *corner(const piece *p, uint32_t index)
 static void drop_repeated(void)
 {
     enum { ROOM = 1 << 19 };
-    uint32_t *const seen = calloc(ROOM, sizeof *seen), before = 0, dropped = 0, kept = 0;
+    uint32_t *const seen = calloc(ROOM, sizeof *seen), before = 0, dropped = 0, kept = 0, twice = 0;
     if (!seen) { host_log("WORLD no room to look for repeated walls\n"); return; }
     uint16_t *const in = (uint16_t *)(void *)own_indices.data;
     for (uint32_t n = 0; n < pieces; ++n) {
         piece *const p = &all->piece[n];
+        /* A see-through mesh, as a window or a painted sign, comes with its own indices from some directions and with sorted ones from others. */
+        if (p->indices == &own_indices) {
+            uint32_t q = 0;
+            while (q < pieces && (all->piece[q].count != p->count || all->piece[q].indices == &own_indices || all->piece[q].place != p->place || all->piece[q].look != p->look || all->piece[q].base != p->base
+                                  || all->piece[q].stream[0] != p->stream[0])) ++q;
+            if (q < pieces) { ++twice; continue; }
+        }
         if (p->indices == &own_indices && p->primitive == 4) {
             uint32_t to = 0;
             for (uint32_t t = 0; t < p->count; ++t) {
@@ -413,7 +421,7 @@ static void drop_repeated(void)
         ++kept;
     }
     free(seen);
-    host_log("WORLD %u of %u triangles of walls came more than once, %u of %u pieces are left\n", (unsigned)dropped, (unsigned)before, (unsigned)kept, (unsigned)pieces);
+    host_log("WORLD %u of %u triangles of walls came more than once, %u of %u pieces are left; %u meshes had come with other indices too\n", (unsigned)dropped, (unsigned)before, (unsigned)kept, (unsigned)pieces, (unsigned)twice);
     pieces = kept;
 }
 
@@ -670,7 +678,10 @@ static void things_find_models(void)
                 for (int x = 0; x < 3; ++x) d += (all->ball[x][k] - t->world[12 + x]) * (all->ball[x][k] - t->world[12 + x]);
                 d = sqrtf(d) + all->ball[3][k];
                 if (d > reach && d < FAR_AWAY) reach = d;
-                model_piece[model_pieces + n++] = (uint16_t)k;
+                /* In the order in which the game draws them: each pane of a window with its reflection before the next pane. */
+                uint32_t to = model_pieces + n++;
+                for (; to > model_pieces && all->piece[model_piece[to - 1]].section > all->piece[k].section; --to) model_piece[to] = model_piece[to - 1];
+                model_piece[to] = (uint16_t)k;
             }
             all->ball[3][k] = 2 * FAR_AWAY;             /* no longer part of the world */
         }
@@ -759,6 +770,7 @@ static void bodies_learnt(void);
 int world_test_learning(void) { return learning || body_waits(); }
 void world_test_learnt(void)
 {
+    moves_match();
     bodies_learnt();
     if (!learning) return;
     uint32_t got = 0;
@@ -1149,6 +1161,66 @@ static void bodies_learnt(void)
     host_log("WORLD frame %u: %u of %u bodies learnt, with %u draws; %u bodies, %u looks\n", (unsigned)frame_number, (unsigned)got, (unsigned)body_learning, (unsigned)draws_got, (unsigned)bodies, (unsigned)looks);
     body_learning = 0;
 }
+/* ---- textures that move by themselves, as clouds
+ * The engine gives such a texture a matrix made of the time by a material around it (UTexModifier.GetMatrix). When a look is new, its matrix is held against those of all
+ * such materials at that moment; the one with the same matrix makes it anew for each frame. */
+#define MOVES 128u
+#define GET_MATRIX 0x90u
+static const uint32_t moving_kinds[3] = {0x9856CA6Cu, 0x9856C844u, 0x9856C8FCu};      /* the methods of UTexPanner, UTexOscillator, UTexRotator */
+static struct { uint32_t object, number; float now[16], past[3][16]; } moves[MOVES];
+static uint32_t moves_found, moves_known, looks_asked;
+static uint8_t look_move[LOOKS], look_stage[LOOKS];     /* 1 + number of the move; and the stage it is for */
+static int moves_kind(uint32_t object)
+{
+    const uint32_t methods = MEM32(object);
+    return methods == moving_kinds[0] || methods == moving_kinds[1] || methods == moving_kinds[2];
+}
+static void moves_now(uint32_t level)
+{
+    const uint32_t objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4), actor = MEM32(MEM32(level + 0x2C)), info = actor ? MEM32(actor + 0x80) : 0;
+    if (!moves_found) {
+        moves_found = 1;
+        for (uint32_t i = 0; i < last && moves_known < MOVES; ++i) {
+            const uint32_t o = MEM32(objects + 4 * i);
+            if (o && moves_kind(o)) { moves[moves_known].object = o; moves[moves_known++].number = i; }
+        }
+    }
+    if (!info) return;
+    float time = MEMF(info + 0x2C4);
+    uint32_t word;
+    memcpy(&word, &time, 4);
+    for (uint32_t i = 0; i < moves_known; ++i) {
+        const uint32_t o = moves[i].object;
+        if (moves[i].number >= last || MEM32(objects + 4 * moves[i].number) != o || !moves_kind(o)) continue;
+        g_ecx = o;
+        const uint32_t m = guest_call(MEM32(MEM32(o) + GET_MATRIX), 1, &word, 1);
+        memmove(moves[i].past[1], moves[i].past[0], 128);            /* the second core may be a picture behind while the level is collected */
+        memcpy(moves[i].past[0], moves[i].now, 64);
+        if (m) memcpy(moves[i].now, GPTR(m), 64);
+    }
+}
+/* For the looks that came since the last time, in the frame they came in. */
+static void moves_match(void)
+{
+    for (; looks_asked < looks; ++looks_asked) {
+        const d3d_state *l = (const d3d_state *)(const void *)all->look[looks_asked];
+        for (int stage = 0; stage < D3D_STAGES && !look_move[looks_asked]; ++stage) {
+            const float *m = l->texture_matrix[stage];
+            static const float still[6] = {1, 0, 0, 1, 0, 0};
+            const float has[6] = {m[0], m[1], m[4], m[5], m[8], m[9]};
+            if (!l->stage[stage][TS_TRANSFORM] || l->stage[stage][TS_TEXCOORD] >> 16 || !memcmp(has, still, sizeof has)) continue;
+            float best = 1e-6f;
+            for (uint32_t t = 0; t < 4 * moves_known; ++t) {
+                const uint32_t i = t / 4;
+                const float *n = t % 4 ? moves[i].past[t % 4 - 1] : moves[i].now, is[6] = {n[0], n[1], n[4], n[5], n[8], n[9]};
+                float off = 0;
+                for (int k = 0; k < 6; ++k) if (fabsf(is[k] - has[k]) > off) off = fabsf(is[k] - has[k]);
+                if (off < best) { best = off; look_move[looks_asked] = (uint8_t)(i + 1); look_stage[looks_asked] = (uint8_t)stage; }
+            }
+            host_log("WORLD look %u moves its texture: %g %g, made by %d of %u (off by %g)\n", (unsigned)looks_asked, (double)m[8], (double)m[9], look_move[looks_asked] - 1, (unsigned)moves_known, (double)best);
+        }
+    }
+}
 /* What the second core will draw of them. */
 static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
 {
@@ -1201,6 +1273,7 @@ void world_test_scene(world_camera *c, uint32_t scene)
     const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx, level = MEM32(MEM32(MEM32(MEM32(scene + 4) + 0x30) + 0x80) + 0x84);
     if (!ready && !things_noted) things_note(level);         /* whether this is the frame that shows the whole level, only the second core knows */
     world_camera_of(c, scene);
+    moves_now(level);
     if (ready && pieces) things_copy(level, c, scene);
     g_eax = eax; g_ecx = ecx; g_edx = edx;
 }
@@ -1217,6 +1290,7 @@ static void frame_over(void)
         fixed_pieces = pieces;
         for (split = 0; split < pieces && rank_of(&all->piece[split]) <= 50; ++split) { }
         things_find_models();
+        moves_match();
         ready = 1;
         uint32_t most = 0;                  /* the fog's color of the level: the one of what hides */
         for (uint32_t i = 0; i < looks; ++i) {
@@ -1249,6 +1323,7 @@ static int take_look(d3d_state *s, uint32_t look, const float *v, const float *p
     memcpy(s->view, v, 64);
     memcpy(s->projection, projection, 64);
     with_camera(s, v);
+    if (look_move[look]) memcpy(s->texture_matrix[look_stage[look]], moves[look_move[look] - 1].now, 64);
     /* What adds light or darkens has a fog color of its own, which changes nothing. */
     if (s->render[RS_FOGCOLOR] == fog_color) s->render[RS_FOGCOLOR] = fog->color;
     s->render[RS_FOGSTART] = bits_of(fog->end > 0 ? fog->start : 1e6f);
@@ -1406,7 +1481,9 @@ void world_test_draw_all(const world_camera *c)
         if (memcmp(sky_of, c->sky_at, sizeof sky_of)) {
             memcpy(sky_of, c->sky_at, sizeof sky_of);
             skies = 0;
-            for (uint32_t i = 0; i < fixed_pieces && skies < 1024; ++i) {
+            /* Here the game draws all walls before the meshes, see-through ones too: the upper clouds are a wall, and hide what the lower ones cover. */
+            for (uint32_t group = 0; group < 3; ++group) for (uint32_t i = 0; i < fixed_pieces && skies < 1024; ++i) {
+                if (group != (all->piece[i].indices != &own_indices ? 2u : stage_of(&all->piece[i]) ? 1u : 0u)) continue;
                 float q = 0;
                 for (int k = 0; k < 3; ++k) q += (all->ball[k][i] - sky_of[k]) * (all->ball[k][i] - sky_of[k]);
                 if (q < SKY_ROOM * SKY_ROOM) sky[skies++] = (uint16_t)i;
