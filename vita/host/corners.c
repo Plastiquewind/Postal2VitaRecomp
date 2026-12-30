@@ -23,12 +23,12 @@ enum { PREVIOUS, NEXT, CROUCH, KICK, BUTTONS, FINGERS = 8, TRAIL = 32 };
 const uint8_t (*const corners_hints)[16384] = corner_hints;
 
 static const uint16_t meaning[BUTTONS] = {PAD_LB, PAD_RB, PAD_LEFT_STICK, PAD_RIGHT_STICK};
-/* The clots begin 39 pixels below the top, level with the game's weapon icon, so that its messages fit above; the drips below end 39 above the edge. */
-static struct { float x, y; } place[BUTTONS] = {{62, 80}, {178, 80}, {62, 461}, {898, 461}};
+/* The weapons are in a column right above crouch, where the left thumb is anyway: next on top, previous below it. The lowest drips end 39 pixels above the screen's edge. */
+static struct { float x, y; } place[BUTTONS] = {{62, 345}, {62, 229}, {62, 461}, {898, 461}};
 static int shown;                           /* the player can use them now */
 static uint32_t held;                       /* the controller's buttons */
 static enum { WEAPONS, CAMERA, SCOPE } use; /* what the two weapon buttons do now */
-/* The game has "previous weapon" zoom a scope in, but the camera around a dying player out. Here the left one always zooms out. */
+/* The game has "previous weapon" zoom a scope in, but the camera around a dying player out. Here the lower one always zooms out. */
 static uint16_t button_of(int i) { return meaning[use == SCOPE && i <= NEXT ? NEXT - i : i]; }
 
 /* ---- fingers */

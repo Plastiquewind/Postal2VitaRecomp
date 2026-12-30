@@ -16,7 +16,7 @@ The Steam version of Postal 2 knows Xbox controllers (XInput): it has bindings f
 | Left, right | Left, right | Previous, next item |
 | Up, down | Up, down | Drop item, drop weapon; move in menus |
 | START, SELECT | Start, Back | Menu, map |
-| Touch, the two pistols in the upper left | LB, RB | Previous, next weapon |
+| Touch, the two pistols above the man in the lower left | LB, RB | Previous (lower), next weapon (upper) |
 | Quick swipe over the back panel, left or right | LB, RB | Previous, next weapon |
 | Touch, the man in the lower left | Left stick button | Crouch until the next touch |
 | Touch, the boot in the lower right | Right stick button | Kick |
@@ -38,7 +38,7 @@ turns L2 and R2 into the keys L and R of the same file, and L1, R1 and the two s
 - The panels are looked at 60 times a second by the system and gone through from its record, so short taps between two frames count.
 - When the radar is there (`RadarState`), kick moves to the left of it.
 - The game uses the weapon buttons to zoom while the player dies (`Dead`, `PlayerSuicid...`), steers with the radar (`PlayerRadarTargetting`) or
-  looks through a rifle's scope (`RifleWeapon.bZoomed`). Then they are magnifying glasses, minus on the left, plus on the right. The game's own
+  looks through a rifle's scope (`RifleWeapon.bZoomed`). Then they are magnifying glasses, minus below, plus above. The game's own
   bindings have the scope the other way round; `corners.c` swaps the two there. The two hints with these buttons (dying, scope) are about
   zooming, so they have the magnifying glasses too.
 - The pictures in `ButtonIcons.utx` are DXT3.
