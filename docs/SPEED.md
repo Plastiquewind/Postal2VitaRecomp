@@ -1062,3 +1062,38 @@ most of them sleep already by the game's own rule for those who are not seen, an
 so `sound_actors.c` looks at the distance first. The check build asked the original as well: 85,000 sounds in `suburbs-3`, `EastMall` and `parade`, 43,000 out of range, none of them wrong. On the Vita (`do trial 21`, fight in `suburbs-3`) an update of the sound
 took about 8.3 ms instead of 8.9, in every third frame, so 0.2 ms a frame. Whole frames were faster in 7 of 10 rounds, which is too little to tell.
 Of the rest of such an update, some 2 ms go into starting sounds and 2 into the voices that play.
+
+## A renderer of our own beside the game: the test (runs 174 to 176, 30 December)
+
+The original drawing cannot run beside the update, as both use the same objects. A renderer of our own could: it would read a copy that the game's thread makes, and draw it on the second core
+while the next update runs. The picture would then be one frame behind the game. The test asks whether that is worth building. All numbers are from `suburbs-3` on the Vita, fog at 25 m,
+clocks of single functions off, old and new in turns of 8 frames.
+
+**What the game's thread still needs** without the scene (`do trial 22`, run 174). HUD, menus and the weapon's part of them stay, and what was last on the screen is noted as drawn all the same,
+as the game updates less often what nobody sees.
+
+| | quiet street, 8 rounds | fight with the pistol, 15 rounds |
+|---|---|---|
+| as now | 34.0 ms (32.8 to 34.9) | 46.1 ms (40.1 to 54.9) |
+| without the scene | 15.6 ms (15.4 to 16.1) | 27.1 ms (22.3 to 35.0) |
+
+**With the fixed world drawn on the second core** at the same time (`do trial 23`, `vita/host/world_test.c`, builds with `P2_PHASES=1 P2_WORLD=1`):
+
+| | quiet street | fight with the pistol |
+|---|---|---|
+| run 175, as now and with the test | 33.8 and 16.2 ms, 5 rounds | 45.7 and 25.6 ms, 10 rounds |
+| run 176, as now and with the test | 34.2 and 16.3 ms, 5 rounds | 45.1 and 26.2 ms, 10 rounds |
+
+- The second core needs 1.1 ms to pick what is in view and 3.4 to 3.5 ms to draw it: 466 draws, 72,500 triangles. The longest frame took 5.2 ms. The game's thread waited 0.01 ms for it.
+- The copy of 46 things and of memory as large as the bones of five people takes 0.25 to 0.28 ms (run 176; in run 175 the compiler had left the copy out).
+- Memory: 8.1 MB for the lists, which have much room to spare, and 1.2 MB for indices. The vertices are the ones that the game has loaded anyway, so nothing had to be merged.
+- The pieces come from the first frame after a load, in which the engine draws the whole level in six directions: 31,341 draws, 5,406 different pieces. Collecting them took 0.5 s.
+
+On the PC the test's picture of the start of `suburbs-3` was laid beside the game's: shapes, places and light agree. **What the numbers leave out:**
+
+- Sky, people, objects that move, particles, marks on walls, moving textures. On the second core they come on top of the 4.6 ms, beside the 5 to 10 ms that HUD and weapon take there.
+- Many textures were not loaded when the pieces were collected, so the engine's checked stand-in was drawn. With the real ones there are more changes of texture.
+- The poses of people, about 1.6 ms a frame in the fight, were not made while the scene was out. They may have to stay on the game's thread.
+- With the clocks on, the update itself was 2.9 ms shorter without the scene in the fight. Why was not looked into; some of that may come back.
+- Whether the original drawing changes anything else that the game needs, beyond the time of the last drawing, was not searched for systematically. Bones for hits and for things in hands are the first to check.
+- Other levels, and frames with a shot, whose extra time is spent in the update.

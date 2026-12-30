@@ -31,7 +31,7 @@ TARGET = ["--target=armv7a-none-eabihf", "-mcpu=cortex-a9", "-mfpu=neon", "-mflo
           "-fno-pie", "-femulated-tls", "-D__vita__=1", f"--sysroot={SYSROOT.as_posix()}", "-ffunction-sections", "-fdata-sections",
           "-fno-unwind-tables"]
 HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input",
-        "allocator", "shared_keys", "level_change", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "fast_scripts", "fast_interpreter", "far_ticks", "fast_updates", "shots", "fast_ragdoll", "hud_again", "sound_later", "sound_heads", "helpers", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "of_class", "near_actors", "draw_states", "draw_calls", "later", "skin", "matrix", "line_checks", "line_actors", "mesh_checks", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "survey", "sound", "sound_actors", "sound_update", "sound_out", "music", "vorbis", "splash", "clock", "pad_vita", "sampler_vita", "d3d8", "picture_size", "boot", "platform_vita", "gxm", "shaders", "vita_main")
+        "allocator", "shared_keys", "level_change", "world_test", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "fast_scripts", "fast_interpreter", "far_ticks", "fast_updates", "shots", "fast_ragdoll", "hud_again", "sound_later", "sound_heads", "helpers", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "of_class", "near_actors", "draw_states", "draw_calls", "later", "skin", "matrix", "line_checks", "line_actors", "mesh_checks", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "survey", "sound", "sound_actors", "sound_update", "sound_out", "music", "vorbis", "splash", "clock", "pad_vita", "sampler_vita", "d3d8", "picture_size", "boot", "platform_vita", "gxm", "shaders", "vita_main")
 STUBS = ("SceGxm", "SceAudio", "SceDisplay", "SceCtrl", "SceTouch", "SceSysmodule", "ScePower", "SceRtc", "SceLibKernel", "SceKernelThreadMgr", "SceSysmem",
          "SceProcessmgr", "SceKernelModulemgr", "SceIofilemgr", "SceNet", "SceNetCtl", "SceAppMgr")
 
@@ -46,6 +46,8 @@ PHASES_TEXT = (d.ROOT / "vita/host/phases.c").read_text(encoding="utf-8") if PHA
 OWN = re.findall(r"X\((\w+), \"", PHASES_TEXT.partition("#define OWN(X)")[2])       # have a cover of the host's, which phases.c calls in turn
 TIMED = re.findall(r"X\((\w+), \"", PHASES_TEXT.partition("#define OWN(X)")[0])
 PHASES_FLAGS = ["-DPHASES", *(f"-D__wrap_{n}=own_{n}" for n in (*OWN, "sub_98056310"))] if PHASES else []
+if os.environ.get("P2_WORLD"):              # with P2_PHASES: vita/host/world_test.c
+    PHASES_FLAGS.append("-DWORLD_TEST")
 # P2_TRIAL=renderer or game: the old and new ways of the renderer, or of the game's own clock readings, take turns, with their times
 # in the log (vita/host/second_core.c).
 TRIAL = os.environ.get("P2_TRIAL", "")

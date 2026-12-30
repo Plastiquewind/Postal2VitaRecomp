@@ -10,6 +10,7 @@
 #include "corners.h"
 #include "blocks.h"
 #include "sound_later.h"
+#include "world_test.h"
 
 #define METHOD_(name, count) WINAPI_AS(name, #name, count)
 #define ANSWER_(name, count, value) METHOD_(name, count) { return (uint32_t)(value); }
@@ -349,6 +350,7 @@ METHOD_(dev_Present, 5)
 {
     if (++d3d8_frames <= 6) files_line("frame");
     corners_draw();
+    world_test_present();
     gpu_present(back_buffer);
     if (d3d8_frames == 5) blocks_started();
     blocks_picture();
@@ -567,6 +569,7 @@ METHOD_(dev_SetIndices, 3) { d3d8_indices(ARG(1), ARG(2)); return 0; }
 METHOD_(dev_DrawPrimitive, 4)
 {
     const d3d_draw d = {ARG(1), ARG(3), ARG(2), NULL, 0, NULL, 0, 0, 0};
+    world_test_draw(&state, &d);
     gpu_draw(&state, &d);
     return 0;
 }
@@ -574,12 +577,14 @@ METHOD_(dev_DrawIndexedPrimitive, 6)
 {
     if (!state.indices) return INVALID;
     const d3d_draw d = {ARG(1), ARG(5), ARG(4), state.indices->data, state.indices->o.format == F_INDEX32 ? 4 : 2, NULL, 0, ARG(2), ARG(3)};
+    world_test_draw(&state, &d);
     gpu_draw(&state, &d);
     return 0;
 }
 METHOD_(dev_DrawPrimitiveUP, 5)
 {
     const d3d_draw d = {ARG(1), ARG(2), 0, NULL, 0, ARGP(uint8_t, 3), ARG(4), 0, 0};
+    world_test_draw(&state, &d);
     gpu_draw(&state, &d);
     bind(&state.stream[0].buffer, NULL);
     return 0;
@@ -587,6 +592,7 @@ METHOD_(dev_DrawPrimitiveUP, 5)
 METHOD_(dev_DrawIndexedPrimitiveUP, 9)
 {
     const d3d_draw d = {ARG(1), ARG(4), 0, ARGP(void, 5), ARG(6) == F_INDEX32 ? 4 : 2, ARGP(uint8_t, 7), ARG(8), ARG(2), ARG(3)};
+    world_test_draw(&state, &d);
     gpu_draw(&state, &d);
     bind(&state.stream[0].buffer, NULL);
     bind(&state.indices, NULL);

@@ -178,6 +178,10 @@ void mesh_checks_measure(uint32_t level);     /* mesh_checks.c */
 extern int sound_range_last, scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before, mesh_checks_as_before, rooms_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int hud_tree_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
+static int no_scene, scene_done;
+#ifdef WORLD_TEST
+static int world_on;
+#endif
 #endif
 extern int sound_heads_as_before;           /* sound_heads.c; the command `oldheads` */
 /* A line for the game's console, as "SwitchWeapon 2". */
@@ -200,6 +204,13 @@ void phases_command(const char *command)
     if (!strncmp(command, "survey ", 7)) { survey = atoi(command + 7); return; }
     if (!strncmp(command, "setting ", 8)) { survey_set(atoi(command + 8)); return; }
     if (!strcmp(command, "people")) { survey_people(); return; }
+#ifdef PHASES
+    if (!strncmp(command, "noscene ", 8)) { no_scene = atoi(command + 8) != 0;
+#ifdef WORLD_TEST
+        world_on = atoi(command + 8) == 2;
+#endif
+        return; }
+#endif
 #endif
     if (!strncmp(command, "ownstrip ", 9)) { weapon_strip_own = command[9] == '1'; host_log("COMMAND %s\n", command); return; }
     if (!far_ticks_player(&level)) return;
@@ -661,12 +672,16 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = mesh_checks_as_before = rooms_as_before = sound_range_last = 0; calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = mesh_checks_as_before = rooms_as_before = sound_range_last = 0; no_scene = going == 22 || going == 23;
+#ifdef WORLD_TEST
+        world_on = going == 23;
+#endif
+        calls_memory(1); if (number) { number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); } }
     if (!going) return;
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else if (going == 18) hud_edges_as_before = next; else if (going == 19) mesh_checks_as_before = next; else if (going == 20) rooms_as_before = next; else sound_range_last = next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else if (going == 18) hud_edges_as_before = next; else if (going == 19) mesh_checks_as_before = next; else if (going == 20) rooms_as_before = next; else if (going == 21) sound_range_last = next; else no_scene = !next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
@@ -745,11 +760,83 @@ static void movers_report(uint32_t n)
     memset(movers, 0, sizeof movers);
 }
 
+/* What a frame takes when the scene is not drawn (trial 22, "do noscene 1"): the least that a renderer beside the game would leave to the game's thread. The game
+ * updates less often what was not on the screen lately, so all that was drawn in the last scene is noted as drawn all the same. */
+static struct { uint32_t actor, number; } shown[1024];
+static uint32_t shown_count, shown_gone, shown_odd, scenes_out;
+#define INDEX 4u                            /* UObject: its number in the list of all */
+#define DRAWN_AT 0x44u
+#define LEVEL_INFO 0x80u
+#define TIME 0x2C4u
+static void note_shown(uint32_t actor)
+{
+    const uint32_t number = actor ? MEM32(actor + INDEX) : 0;
+    if (!actor || shown_count == 1024) return;
+    if (number >= MEM32(GOBJECTS + 4) || MEM32(MEM32(GOBJECTS) + 4 * number) != actor) { ++shown_odd; return; }
+    shown[shown_count].actor = actor; shown[shown_count++].number = number;
+}
+#ifdef WORLD_TEST
+#include "world_test.h"
+/* What the second core would need of the game's things: the camera, and for each actor on the screen its place and what it is drawn with (its first 0x300 bytes stand in
+ * for that) and the bones of people. Copied and timed; only the camera is used. */
+static world_camera camera;
+static void copy_for_world(uint32_t scene)
+{
+    static uint8_t copy[1024][0x300];
+    static uint8_t bones[32][0x3000];
+    static uint64_t took;
+    static uint32_t frames, people;
+    const uint64_t began = host_ticks_us();
+    memcpy(camera.view, GPTR(scene + 0x10), 64); memcpy(camera.projection, GPTR(scene + 0x90), 64);
+    memcpy(camera.fog, world_seen.fog, sizeof camera.fog); camera.fog_on = world_seen.fog_on;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < shown_count; ++i) memcpy(copy[i], GPTR(shown[i].actor), 0x300);
+    /* No pose is made while the scene is out, so memory of the same size is copied for five people: 64 bones of 48 bytes, and as much again for the state of animations. */
+    for (; n < 5; ++n) memcpy(bones[n], GPTR(MEM32(GOBJECTS) + 0x3000 * (n + 1)), 0x1800);
+    __asm__ volatile("" : : "r"(copy), "r"(bones) : "memory");      /* or the compiler leaves the copies out */
+    people += n; took += host_ticks_us() - began;
+    if (++frames == 200) { host_log("WORLD copy: %u us a frame for %u actors and %u people\n", (unsigned)(took / 200), (unsigned)shown_count, (unsigned)(people / 200)); took = frames = people = 0; }
+}
+#endif
+static void scene_out(void)
+{
+    ++scenes_out;
+    for (uint32_t i = 0; i < shown_count; ++i) {
+        if (shown[i].number >= MEM32(GOBJECTS + 4) || MEM32(MEM32(GOBJECTS) + 4 * shown[i].number) != shown[i].actor) { ++shown_gone; continue; }
+        const uint32_t info = MEM32(shown[i].actor + LEVEL_INFO);
+        if (info) MEMF(shown[i].actor + DRAWN_AT) = MEMF(info + TIME);
+    }
+    if (scenes_out % 200 == 0) host_log("NOSCENE %u left out; %u actors noted as drawn, %u gone, %u without a number\n", (unsigned)scenes_out, (unsigned)shown_count, (unsigned)shown_gone, (unsigned)shown_odd);
+}
+
 /* A part inside itself counts as one: only the outermost call is timed. */
+#ifdef WORLD_TEST
+static int root_open;
+void second_core_wait(void);
+#endif
 static void run(int part, recomp_func_t original)
 {
     if (!ON_MAIN_PROCESSOR) { original(); return; }
-    if (part == PART_sub_983E3DE0 && !depth) new_frame();
+#ifdef WORLD_TEST
+    if (part == PART_sub_983E3DE0 && !root_open) {          /* the test draws between two drawings of the game */
+        world_test_wait();
+        root_open = 1; run(part, original); root_open = 0;
+        second_core_wait();
+        if (no_scene && world_on && camera.fog_on) world_test_go(&camera);
+        return;
+    }
+#endif
+    if (part == PART_sub_983E3DE0 && !depth) { new_frame(); if (!no_scene) shown_count = 0; }
+    if (part == PART_sub_984774B0 && no_scene) {
+#ifdef WORLD_TEST
+        if (!scene_done && world_on) copy_for_world(ARG(0));
+#endif
+        if (!scene_done) scene_out();
+        scene_done = 1; g_esp += 4; return;
+    }
+    if (part == PART_sub_984774B0) scene_done = 0;
+    if (part == PART_sub_983E3DE0) scene_done = 0;
+    if (part == PART_sub_98476FF0) note_shown(MEM32(ARG(1)));
     if (part == PART_sub_98AF7B70 && sound_rests) { g_esp += 8; return; }   /* one argument, which the function takes off */
     if (!on || (on < 2 && often[part]) || open[part] || depth == 64) { original(); return; }
     const int before = root;
