@@ -1126,5 +1126,41 @@ Real materials cost: the test with stand-ins needed 4.4 ms on the second core fo
 
 Runs that measured nothing of this: 178 and 180 (no pieces collected), 183 (the drawing never began), 179 (crashed: loading a texture changed a register that the game's next function reads).
 
-**Known to be wrong or not looked at:** things that move stay where they were when the level was loaded (a small pistol hangs before a wall); moving textures stand still; a change of level, and textures
+**Known to be wrong or not looked at** at that time: things that move stay where they were when the level was loaded (a small pistol hangs before a wall; solved in the next section); moving textures stand still; a change of level, and textures
 that the game throws away, are not handled; no other level was tried. The lists take 5.4 MB and have room for 14,336 pieces, of which `suburbs-3` needs 10,904.
+
+## The renderer of our own: objects that move (run 187, 31 December)
+
+Doors, bottles, pickups and the like, all with a static mesh, are no longer part of the fixed world (`vita/host/world_test.c`):
+
+- **Which piece belongs to which object.** In the frame that shows the whole level, the matrix of a draw is bit for bit what the object's `LocalToWorld` returns. The pieces with that matrix become a
+  model, one for each mesh and set of skins. In `suburbs-3` 268 of 423 objects are found so, with 68 models.
+- **Each frame** the game's thread writes down the matrix and the light from around of the objects near enough, and the second core draws them. The lamps that shine on an object stay those of the
+  first frame.
+- **What the engine left out** because it was small and far away, and what comes into being later: when such an object comes into view, the game draws one frame itself, and the draws with that object's
+  matrix become its model. If there are none, because a wall hides it, this is tried again later, each time after a longer wait.
+- Pieces that belong to no object of the level, such as weapons and hats of people, are left out.
+
+Three faults of the first step were found on the way:
+
+- **Stencil.** The engine marks the views behind portals in the stencil and tests for them. This test was kept with the pieces, so what an earlier picture had left in the stencil hid posters. It is
+  now taken out, together with the states of texture stages that are not used: 683 looks instead of 1,132.
+- **Mirrored directions.** Some of the directions in which the whole level is drawn are mirrored, with the other side of the triangles left out. That is turned back.
+- **Repeated walls.** For each direction the engine sends those triangles of a section that it thinks are in view. A third of all wall triangles (80,051 of 246,290) came more than once and were drawn
+  more than once. Only the first is kept: 6,781 pieces instead of 11,002, and the lists have room to spare.
+
+Walls are drawn with all their passes before meshes, as in the game, since a poster lies in the very plane of its wall.
+
+On the PC, five spots in `suburbs-3` were compared with the game's picture by eye and by pixels. Without people in view 5 % of the pixels differ by more than 8 of 255, the HUD included, which the test's
+picture lacks; in the street it is 20 to 23 %, with a policeman and the moving clouds in it. For a test 29 objects were lifted and turned while the game ran: the bottles among them stood alike in both pictures.
+
+`do trial 23` on the Vita, as before, averages of 5 rounds in the quiet street and 9 in the fight:
+
+| run | quiet street, as now and new | fight with the pistol, as now and new | second core: picking, world, objects | draws |
+|---|---|---|---|---|
+| 187 | 33.1 and 17.6 ms | 47.9 and 28.2 ms (25.7 to 30.0) | 1.3 + 4.9 + 0.9 ms | 348 + 28 |
+
+The second core needs 7.1 ms instead of 10.3, although it draws more. On the game's thread the objects cost 0.8 ms a frame. This fight was heavier than that of run 185 in both ways of drawing, so the
+new times of the two runs cannot be compared with each other. People, particles and marks on walls are still missing from the new numbers.
+
+**Not handled yet:** a change of level, textures that the game throws away, moving textures, things that people wear or carry, lamps that change while an object moves. No other level was tried.

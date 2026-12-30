@@ -782,17 +782,15 @@ static void note_shown(uint32_t actor)
 static world_camera camera;
 static void copy_for_world(uint32_t scene)
 {
-    static uint8_t copy[1024][0x300];
     static uint8_t bones[32][0x3000];
     static uint64_t took;
     static uint32_t frames, people;
     const uint64_t began = host_ticks_us();
-    world_camera_of(&camera, scene);
+    world_test_scene(&camera, scene);
     uint32_t n = 0;
-    for (uint32_t i = 0; i < shown_count; ++i) memcpy(copy[i], GPTR(shown[i].actor), 0x300);
     /* No pose is made while the scene is out, so memory of the same size is copied for five people: 64 bones of 48 bytes, and as much again for the state of animations. */
     for (; n < 5; ++n) memcpy(bones[n], GPTR(MEM32(GOBJECTS) + 0x3000 * (n + 1)), 0x1800);
-    __asm__ volatile("" : : "r"(copy), "r"(bones) : "memory");      /* or the compiler leaves the copies out */
+    __asm__ volatile("" : : "r"(bones) : "memory");      /* or the compiler leaves the copies out */
     people += n; took += host_ticks_us() - began;
     if (++frames == 200) { host_log("WORLD copy: %u us a frame for %u actors and %u people\n", (unsigned)(took / 200), (unsigned)shown_count, (unsigned)(people / 200)); took = frames = people = 0; }
 }
@@ -810,7 +808,7 @@ static void scene_out(void)
 
 /* A part inside itself counts as one: only the outermost call is timed. */
 #ifdef WORLD_TEST
-static int root_open;
+static int root_open, learns;
 void second_core_wait(void);
 #endif
 static void run(int part, recomp_func_t original)
@@ -821,6 +819,7 @@ static void run(int part, recomp_func_t original)
         world_test_wait();
         root_open = 1; run(part, original); root_open = 0;
         second_core_wait();
+        world_test_learnt();
         world_test_draw_over(no_scene && world_on);
         if (no_scene && world_on && camera.projection[0] != 0) world_test_go(&camera);
         return;
@@ -828,12 +827,18 @@ static void run(int part, recomp_func_t original)
 #endif
     if (part == PART_sub_983E3DE0 && !depth) { new_frame(); if (!no_scene) shown_count = 0; }
 #ifdef WORLD_TEST
-    if (part == PART_sub_984774B0 && no_scene && world_on && !world_test_ready()) { original(); return; }
+    if (part == PART_sub_984774B0 && !world_test_ready() && !MEM32(ARG(0) + 8)) world_test_scene(&camera, ARG(0));
+    if (part == PART_sub_984774B0 && no_scene && world_on) {
+        const int main_scene = !MEM32(ARG(0) + 8);
+        if (!world_test_ready()) { original(); return; }
+        if (main_scene) {
+            if (!scene_done) copy_for_world(ARG(0));
+            learns = world_test_learning();
+        }
+        if (learns) { original(); return; }
+    }
 #endif
     if (part == PART_sub_984774B0 && no_scene) {
-#ifdef WORLD_TEST
-        if (!scene_done && world_on) copy_for_world(ARG(0));
-#endif
         if (!scene_done) scene_out();
         scene_done = 1; g_esp += 4; return;
     }

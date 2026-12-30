@@ -4,7 +4,7 @@
 #ifdef WORLD_TEST
 typedef struct { uint32_t color; float start, end; } world_fog;                         /* end 0: none */
 typedef struct { float view[16], projection[16], sky_view[16], sky_at[3]; world_fog fog, sky_fog; int sky; } world_camera;
-void world_camera_of(world_camera *c, uint32_t scene);     /* from a FLevelSceneNode; for the game's thread */
+void world_test_scene(world_camera *c, uint32_t scene);    /* from a FLevelSceneNode: the camera, and what moves; for the game's thread */
 extern uint32_t d3d8_frames;
 void world_test_draw(const d3d_state *s, const d3d_draw *d);
 void world_test_present(void);
@@ -16,6 +16,8 @@ int world_test_inside(void);                /* the picture that the game draws o
 void world_test_draw_over(int without_scene);
 void d3d8_show(void);                       /* d3d8.c */
 void world_test_wait(void);
+int world_test_learning(void);              /* the game has to draw this frame itself, once world_test_scene was called */
+void world_test_learnt(void);               /* and has done so */
 int world_test_ready(void);                 /* the level was drawn once as a whole, and its pieces are there */
 #else
 #define world_test_draw(s, d) ((void)0)

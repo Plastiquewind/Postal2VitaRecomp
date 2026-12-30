@@ -125,6 +125,11 @@ static int light(uint32_t object, uint32_t *result)
     return 1;
 }
 
+#ifdef WORLD_TEST
+int object_light(uint32_t object, uint32_t *color);
+int object_light(uint32_t object, uint32_t *color) { return light(object, color); }     /* for world_test.c */
+#endif
+
 static int plain(uint32_t object, key *k)
 {
     const uint32_t type = MEM8(object + DRAW_TYPE), mesh = MEM32(object + STATIC_MESH), methods = MEM32(object);
