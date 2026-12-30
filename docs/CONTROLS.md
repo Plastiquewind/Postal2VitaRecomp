@@ -57,7 +57,6 @@ Entries that only mean something on a PC are left out too (30 December 2026), by
 | Menu | Left out |
 | --- | --- |
 | Main menu | Paradise Lost, Eternal Damnation (programs of their own) |
-| Menu during play | Quit to Desktop; Exit in the main menu and START with SELECT still end the game |
 | Options | Clearing the Steam Workshop |
 | Controls | Keys for walking, number keys for weapons, keys for the console and the like, mouse and kind of controller, How to Play (a picture of an Xbox controller, keys and mouse) |
 | Video | Window mode, triple buffering, OpenGL; brightness, contrast and gamma, which the renderer does not carry out |
@@ -66,6 +65,10 @@ Entries that only mean something on a PC are left out too (30 December 2026), by
 
 Actions, weapons and items stay under Controls, because the controller's buttons are assigned there. Speed, dead zones and turning round of the
 sticks are in the two controller menus. Looked at on the PC, each of these menus; not on the Vita yet.
+
+`texts.c` lets the pause menu say "Quit to LiveArea" instead of "Quit to Desktop", in English and Russian. Each start puts a changed copy of
+`System/shell.int` into the data folder, if it is not there yet; the game's own file stays as it is. In the game's other languages the entry, which
+none of them translates, takes the main menu's word for "Exit"; that was tried only with a made-up file, not in the game.
 
 START opens the menu during play but does not close it; circle does (tried on the PC, twice in one run).
 

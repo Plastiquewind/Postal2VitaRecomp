@@ -5,6 +5,7 @@
 #include "blocks.h"
 #include "fast_save.h"
 #include "sound_later.h"
+#include "texts.h"
 #include "gate.h"
 #include <dirent.h>
 #include <errno.h>
@@ -35,6 +36,7 @@ void files_init(const char *game, const char *data, const char *line)
     snprintf(game_root, sizeof game_root, "%s", game);
     snprintf(data_root, sizeof data_root, "%s", data);
     mkdir(data_root, 0777);
+    texts_start(game_root, data_root);
     char list[300];
     snprintf(list, sizeof list, "%s/%s", data_root, starts_in_level(line) ? "level.list" : "start.list");
     blocks_start(game_root, list);

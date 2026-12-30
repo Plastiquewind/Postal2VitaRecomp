@@ -121,8 +121,8 @@ uint32_t blocks_file(const char *path)
  * - MenuVideo.strDefaultRes, the size that "Restore Defaults" of that menu sets: the screen's instead of 1280 x 720.
  * - The CreateMenuContents of the menus: what only means something on a PC is left out, by a jump (06) over the statements that add it.
  *   The game reads the statements passed over too, so filler (variables, 01, and nothing, 0B) keeps their size in the file and in memory.
- *   MenuMain: Paradise Lost (a program of its own, or its page in the shop) and Eternal Damnation. MenuGame: "Quit to Desktop", which the main
- *   menu's "Exit" does too. MenuOptions: clearing the Steam Workshop. MenuControls: walking by keys, the number keys for weapons, the keys for
+ *   MenuMain: Paradise Lost (a program of its own, or its page in the shop) and Eternal Damnation.
+ *   MenuOptions: clearing the Steam Workshop. MenuControls: walking by keys, the number keys for weapons, the keys for
  *   the console and the like, the menu of the mouse and of the kind of controller, and "How to Play", a picture of an Xbox controller, keys and
  *   mouse; actions, weapons and items stay, because the controller's buttons are assigned there. MenuVideo: window mode, triple buffering,
  *   OpenGL, and brightness, contrast and gamma, which d3d8.c does not carry out. MenuAudio: the kind of sound card. MenuPerformanceAdvanced: anisotropic filtering, which gxm.c does not have. The
@@ -137,8 +137,6 @@ static const struct { const char *name; uint32_t at; uint8_t size, old[20], new[
     {"/System/Shell.u", 0x2B2C1, 10, "\0111280x720", "\011960x544 "},
     {"/System/Shell.u", 0x1081F9, 7, {0x07, 0xB1, 0x01, 0x1B, 0x56, 0x07, 0x16},
      {0x06, 0x1D, 0x02, 0x1B, 0x56, 0x07, 0x16}},    /* MenuMain */
-    {"/System/Shell.u", 0x105A5B, 16, {0x0F, 0x01, 0x47, 0x1F, 0x1B, 0x03, 0x01, 0x53, 0x2A, 0x1F, 0x00, 0x01, 0x01, 0x01, 0x04, 0x16},
-     {0x06, 0x7C, 0x02, 0x01, 0x41, 0x00, 0x01, 0x41, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x0B}},    /* MenuGame */
     {"/System/Shell.u", 0x61399, 8, {0x07, 0xE0, 0x01, 0x19, 0x1C, 0xB7, 0x16, 0x06},
      {0x06, 0xE0, 0x01, 0x19, 0x1C, 0xB7, 0x16, 0x06}},    /* MenuOptions */
     {"/System/Shell.u", 0x10852B, 17, {0x0F, 0x01, 0x46, 0x21, 0x1B, 0x03, 0x01, 0x49, 0x27, 0x01, 0x4A, 0x27, 0x01, 0x01, 0x01, 0x04, 0x16},
