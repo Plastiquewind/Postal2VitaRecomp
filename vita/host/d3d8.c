@@ -346,7 +346,8 @@ ANSWER_(dev_SetCursorPosition, 4, 0)
 ANSWER_(dev_ShowCursor, 2, 0)
 METHOD_(dev_Reset, 2) { return reset(ARGP(uint32_t, 1)); }
 uint32_t d3d8_frames;                       /* so far; also for fast_settings.c */
-METHOD_(dev_Present, 5)
+void d3d8_show(void);
+void d3d8_show(void)
 {
     if (++d3d8_frames <= 6) files_line("frame");
     corners_draw();
@@ -355,6 +356,13 @@ METHOD_(dev_Present, 5)
     if (d3d8_frames == 5) blocks_started();
     blocks_picture();
     sound_heads_picture();
+}
+METHOD_(dev_Present, 5)
+{
+#if defined WORLD_TEST && defined __vita__
+    if (world_test_inside()) return 0;      /* not finished */
+#endif
+    d3d8_show();
     return 0;
 }
 METHOD_(dev_GetBackBuffer, 4) { ++back_buffer->o.references; MEM32(ARG(3)) = ADDRESS(back_buffer); return 0; }

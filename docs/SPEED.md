@@ -1082,9 +1082,11 @@ as the game updates less often what nobody sees.
 | | quiet street | fight with the pistol |
 |---|---|---|
 | run 175, as now and with the test | 33.8 and 16.2 ms, 5 rounds | 45.7 and 25.6 ms, 10 rounds |
-| run 176, as now and with the test | 34.2 and 16.3 ms, 5 rounds | 45.1 and 26.2 ms, 10 rounds |
 
-- The second core needs 1.1 ms to pick what is in view and 3.4 to 3.5 ms to draw it: 466 draws, 72,500 triangles. The longest frame took 5.2 ms. The game's thread waited 0.01 ms for it.
+Run 176 stood here as a second measurement of the same. It was not: its log says that there was no memory for the lists, so nothing of the world was drawn, and its 16.3 and 26.2 ms are those of
+a game without the scene but with the copy.
+
+- The second core needs 1.1 ms to pick what is in view and 3.3 ms to draw it (run 175): 466 draws, 72,500 triangles. The longest frame took 4.7 ms. The game's thread waited 0.01 ms for it.
 - The copy of 46 things and of memory as large as the bones of five people takes 0.25 to 0.28 ms (run 176; in run 175 the compiler had left the copy out).
 - Memory: 8.1 MB for the lists, which have much room to spare, and 1.2 MB for indices. The vertices are the ones that the game has loaded anyway, so nothing had to be merged.
 - The pieces come from the first frame after a load, in which the engine draws the whole level in six directions: 31,341 draws, 5,406 different pieces. Collecting them took 0.5 s.
@@ -1097,3 +1099,32 @@ On the PC the test's picture of the start of `suburbs-3` was laid beside the gam
 - With the clocks on, the update itself was 2.9 ms shorter without the scene in the fight. Why was not looked into; some of that may come back.
 - Whether the original drawing changes anything else that the game needs, beyond the time of the last drawing, was not searched for systematically. Bones for hits and for things in hands are the first to check.
 - Other levels, and frames with a shot, whose extra time is spent in the update.
+
+## The renderer of our own: textures, sky, and the order of the picture (runs 178 to 185, 30 December)
+
+The world is now drawn as the game draws it, with these parts in `vita/host/world_test.c` (still only in builds with `P2_PHASES=1 P2_WORLD=1`):
+
+- **Textures.** While the engine shows the whole level it replaces all materials by a plain one. That is turned off for this one frame. A texture that is not loaded yet gets a stand-in, and the real
+  one is loaded when a piece with it comes into view.
+- **Fog.** Layers that add light or darken have a fog color of their own, black or grey, which has to stay. Only the level's color, start and end are replaced.
+- **Sky.** It is a small room elsewhere in the level, drawn first, from the place of its `SkyZoneInfo` with the camera's rotation.
+- **Walls that are never drawn** (windows to the sky, invisible ones). The frame that shows the whole level draws them like others. They are found by comparing triangles with the planes of such surfaces.
+- **Large walls.** The engine keeps all walls with one material and light map as one section. They are cut into blocks of 30 m; blocks in view that lie one behind the other are drawn as one.
+- **The order.** The game shows a picture only when the next `UGameEngine::Draw` begins. With the world from here in it, the picture is shown at the end of `Draw`: the world, then weapon and HUD, then the screen.
+
+On the PC, at the start of `suburbs-3`, 6.3 % of the pixels differ from the game's picture by more than 8 of 255, 2.4 % by more than 40. The HUD, which the test's picture lacks there, is part of that.
+
+`do trial 23` on the Vita, `suburbs-3`, turns of 8 frames, averages of the rounds. In runs 181 and 182 the world was painted over HUD and weapon, which was wrong to look at.
+
+| run | quiet street (5 rounds), as now and new | fight with the pistol (10 rounds), as now and new | second core, picking and drawing | draws |
+|---|---|---|---|---|
+| 181 | 33.7 and 19.0 ms | 44.1 and 26.8 ms | 3.4 + 9.0 ms | 1,009 |
+| 182, pieces in drawing order, neighbors joined | 33.3 and 17.3 ms | 43.2 and 25.4 ms | 2.1 + 8.1 ms | 552 |
+| 185, the right order | 34.3 and 17.8 ms | 43.7 and 26.3 ms (24.2 to 32.3) | 2.1 + 8.2 ms | 552 |
+
+Real materials cost: the test with stand-ins needed 4.4 ms on the second core for 52 looks, now it is 10.3 ms for 248. The numbers of the new way are without people, moving objects, particles and marks on walls, as before.
+
+Runs that measured nothing of this: 178 and 180 (no pieces collected), 183 (the drawing never began), 179 (crashed: loading a texture changed a register that the game's next function reads).
+
+**Known to be wrong or not looked at:** things that move stay where they were when the level was loaded (a small pistol hangs before a wall); moving textures stand still; a change of level, and textures
+that the game throws away, are not handled; no other level was tried. The lists take 5.4 MB and have room for 14,336 pieces, of which `suburbs-3` needs 10,904.

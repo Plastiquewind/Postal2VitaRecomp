@@ -787,8 +787,7 @@ static void copy_for_world(uint32_t scene)
     static uint64_t took;
     static uint32_t frames, people;
     const uint64_t began = host_ticks_us();
-    memcpy(camera.view, GPTR(scene + 0x10), 64); memcpy(camera.projection, GPTR(scene + 0x90), 64);
-    memcpy(camera.fog, world_seen.fog, sizeof camera.fog); camera.fog_on = world_seen.fog_on;
+    world_camera_of(&camera, scene);
     uint32_t n = 0;
     for (uint32_t i = 0; i < shown_count; ++i) memcpy(copy[i], GPTR(shown[i].actor), 0x300);
     /* No pose is made while the scene is out, so memory of the same size is copied for five people: 64 bones of 48 bytes, and as much again for the state of animations. */
@@ -822,11 +821,15 @@ static void run(int part, recomp_func_t original)
         world_test_wait();
         root_open = 1; run(part, original); root_open = 0;
         second_core_wait();
-        if (no_scene && world_on && camera.fog_on) world_test_go(&camera);
+        world_test_draw_over(no_scene && world_on);
+        if (no_scene && world_on && camera.projection[0] != 0) world_test_go(&camera);
         return;
     }
 #endif
     if (part == PART_sub_983E3DE0 && !depth) { new_frame(); if (!no_scene) shown_count = 0; }
+#ifdef WORLD_TEST
+    if (part == PART_sub_984774B0 && no_scene && world_on && !world_test_ready()) { original(); return; }
+#endif
     if (part == PART_sub_984774B0 && no_scene) {
 #ifdef WORLD_TEST
         if (!scene_done && world_on) copy_for_world(ARG(0));

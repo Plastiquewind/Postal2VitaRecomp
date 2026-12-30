@@ -48,6 +48,9 @@ TIMED = re.findall(r"X\((\w+), \"", PHASES_TEXT.partition("#define OWN(X)")[0])
 PHASES_FLAGS = ["-DPHASES", *(f"-D__wrap_{n}=own_{n}" for n in (*OWN, "sub_98056310"))] if PHASES else []
 if os.environ.get("P2_WORLD"):              # with P2_PHASES: vita/host/world_test.c
     PHASES_FLAGS.append("-DWORLD_TEST")
+    WORLD = ("sub_98B84B40", "sub_98B88A40")
+else:
+    WORLD = ()
 # P2_TRIAL=renderer or game: the old and new ways of the renderer, or of the game's own clock readings, take turns, with their times
 # in the log (vita/host/second_core.c).
 TRIAL = os.environ.get("P2_TRIAL", "")
@@ -172,7 +175,7 @@ def link(objects):
     lib = SYSROOT / "lib"
     listed = OUT / "objects.rsp"
     listed.write_text("\n".join(f'"{o.as_posix()}"' for o in objects))
-    run([d.clang(), *TARGET, "-fuse-ld=lld", "-nostdlib", "-Wl,-q", "-Wl,-z,nocopyreloc", *[f"-Wl,--wrap={n}" for n in (*WRAPPED, *(t for t in TIMED if t not in WRAPPED))], "-Wl,-z,norelro", "-Wl,-z,max-page-size=0x1000",
+    run([d.clang(), *TARGET, "-fuse-ld=lld", "-nostdlib", "-Wl,-q", "-Wl,-z,nocopyreloc", *[f"-Wl,--wrap={n}" for n in (*WRAPPED, *WORLD, *(t for t in TIMED if t not in WRAPPED))], "-Wl,-z,norelro", "-Wl,-z,max-page-size=0x1000",
          "-Wl,--no-rosegment", "-Wl,--no-eh-frame-hdr", "-Wl,--pic-veneer", "-Wl,--defsym=__sce_headroom=0x2000", "-Wl,--gc-sections", "-Wl,-z,nostart-stop-gc",
          "-Wl,--undefined=sceUserMainThreadStackSize", "-Wl,--undefined=_newlib_heap_size_user", f"-Wl,-T,{linker_script().as_posix()}",
          f"-Wl,-Map,{(OUT / 'postal2.map').as_posix()}", f"-L{gcc.as_posix()}", f"-L{lib.as_posix()}", gcc / "crti.o", gcc / "crtbegin.o", lib / "crt0.o",

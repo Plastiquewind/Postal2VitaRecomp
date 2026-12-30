@@ -2,14 +2,21 @@
 #define P2_WORLD_TEST_H
 #include "d3d8.h"
 #ifdef WORLD_TEST
-typedef struct { float view[16], projection[16]; uint32_t fog[5], fog_on; } world_camera;      /* fog: Direct3D's states 34 to 38 */
-extern world_camera world_seen;             /* the last camera of the game's own drawing */
+typedef struct { uint32_t color; float start, end; } world_fog;                         /* end 0: none */
+typedef struct { float view[16], projection[16], sky_view[16], sky_at[3]; world_fog fog, sky_fog; int sky; } world_camera;
+void world_camera_of(world_camera *c, uint32_t scene);     /* from a FLevelSceneNode; for the game's thread */
 extern uint32_t d3d8_frames;
 void world_test_draw(const d3d_state *s, const d3d_draw *d);
 void world_test_present(void);
 void world_test_draw_all(const world_camera *c);
+/* The game shows a picture when the next Draw begins. With a world from here in it the order is another: the world, drawn while the game updates; what the game
+ * draws over it in the next Draw; and the picture is shown when that is over. */
 void world_test_go(const world_camera *c);
+int world_test_inside(void);                /* the picture that the game draws on has a world from here */
+void world_test_draw_over(int without_scene);
+void d3d8_show(void);                       /* d3d8.c */
 void world_test_wait(void);
+int world_test_ready(void);                 /* the level was drawn once as a whole, and its pieces are there */
 #else
 #define world_test_draw(s, d) ((void)0)
 #define world_test_present() ((void)0)
