@@ -37,7 +37,7 @@ void __wrap_sub_98494180(void);
 typedef struct { float32x4_t x, y, z, at; } matrix;     /* columns */
 
 typedef struct { matrix *matrices; float *shared; uint32_t matrices_size, shared_size; } buffers;
-static buffers of_thread[3];                /* the game's, the renderer's, the helper's */
+static buffers of_thread[4];                /* the game's, the renderer's, the helper's, and that of world_test.c */
 
 /* A buffer that only grows. What was in it is lost then. */
 static void *room(void *old, uint32_t *size, uint32_t wanted)

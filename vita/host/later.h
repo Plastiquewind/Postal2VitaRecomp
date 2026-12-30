@@ -12,7 +12,7 @@ void later_help(void);                      /* the game's thread, before it wait
 void later_frame(void);                     /* the game's thread, between two drawings: all jobs are done */
 extern int later_off;                       /* the trial in phases.c */
 
-/* skin.c: a mesh moved with bones that were copied; `who` is 0 for the game's thread, 1 for the renderer's, 2 for the helper */
+/* skin.c: a mesh moved with bones that were copied; `who` is 0 for the game's thread, 1 for the renderer's, 2 for the helper, 3 for world_test.c */
 uint32_t skin_bones(uint32_t instance);
 uint32_t skin_keeps(uint32_t instance);
 void skin_later(int who, uint32_t lod, uint32_t mesh, const float *bones, uint32_t count, uint8_t *to);

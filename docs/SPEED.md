@@ -1164,3 +1164,37 @@ The second core needs 7.1 ms instead of 10.3, although it draws more. On the gam
 new times of the two runs cannot be compared with each other. People, particles and marks on walls are still missing from the new numbers.
 
 **Not handled yet:** a change of level, textures that the game throws away, moving textures, things that people wear or carry, lamps that change while an object moves. No other level was tried.
+
+## The renderer of our own: people (runs 189 to 195, 31 December)
+
+Everything with bones is drawn too, with what hangs on it: heads, glasses, weapons (`vita/host/world_test.c`).
+
+- **The game's thread** lets the game pose each person that can be seen, copies the bones, the matrix and the lamps, and picks the level of detail as the game does. What hangs on a bone is put there by the
+  game's own function, and is then treated like a person or an object.
+- **The second core** moves the vertices (`skin.c`) and draws them.
+- **Looks** are learnt from one frame that the game draws itself, one for each material of a mesh, so they are good for all levels of detail.
+- **Lamps** are those of the rooms the person is in, the strongest first, with the fall-off fitted to the person's size as the game's renderer does it.
+
+**Hidden people are not posed.** In the quiet street 18 bodies and heads were posed each frame, 14 of them behind walls: 5.4 ms of 6.8 (run 189). Now the graphics chip draws an unseen box around each person after
+the world and counts the pixels that nothing hides; the game's thread reads the answer three pictures later. That leaves 4 poses, 1.7 ms of 2.5 (run 190). For a test (run 193) the hidden were drawn as well
+and their own pixels counted: of 2,793 times that a person could be seen, the box or its age hid none. Before answers were given an age limit, 10 of 871 came out late (run 192).
+
+**Sliding textures.** The user saw the textures of the ground and the rocks move. The coordinates of terrain, and of some reflections, come from the place as the camera sees it, with a matrix that leads back from
+the camera to the world. That matrix was kept from the time when the pieces were collected. Now the way from the world to the texture is kept, and the camera's part is put in front for each frame.
+The spots compared before had no terrain in view, which is why it was missed.
+
+`do trial 23` on the Vita, averages of 5 rounds in the quiet street and 9 or 10 in the fight:
+
+| run | quiet street, as now and new | fight with the pistol, as now and new |
+|---|---|---|
+| 189, all people in the direction of view posed | 34.7 and 25.3 ms (4 rounds) | 46.6 and 36.0 ms (9 rounds) |
+| 190, hidden ones not posed | 34.0 and 20.3 ms | 43.5 and 27.9 ms (26.4 to 32.0) |
+| 194, with the terrain put right | 33.2 and 19.8 ms | 46.2 and 30.8 ms (27.0 to 39.7) |
+
+The fight of run 194 was heavier in both ways of drawing. The second core needs 0.2 to 1.0 ms for the people it draws.
+
+On the Vita the shop owner, close by, and four directions near the rocks looked the same in the game's picture and in ours (runs 191 and 195). In the street, the picture of ours had the policeman in 2 of 4
+pairs and the game's in 4 of 4; he moves between the two pictures, and the count of pixels above found nobody missing.
+
+**Still missing:** particles, marks on walls, shadows. **Not handled:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, textures
+that move by themselves. No other level was tried, and no crowd or dead body was looked at closely.

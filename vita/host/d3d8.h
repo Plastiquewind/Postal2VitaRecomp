@@ -125,6 +125,8 @@ uint8_t *gpu_texture_lock(d3d_texture *t, uint32_t face, uint32_t level, uint32_
 void gpu_texture_unlock(d3d_texture *t, uint32_t face, uint32_t level);
 void gpu_clear(const d3d_state *s, uint32_t count, const int32_t *rects, uint32_t flags, uint32_t color, float z, uint32_t stencil);
 void gpu_draw(const d3d_state *s, const d3d_draw *d);
+void gpu_count(int on, uint32_t which);     /* only with WORLD_TEST on the console: count the pixels that can be seen of what is drawn meanwhile */
+uint32_t gpu_counted(uint32_t which);       /* once the chip is through with that picture; the count begins anew */
 void gpu_present(const d3d_surface *back);
 
 #endif

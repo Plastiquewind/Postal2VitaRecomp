@@ -795,6 +795,30 @@ static struct {
     float viewport[6];
     uint32_t modes, stencil[7];
 } told;
+#ifdef WORLD_TEST
+/* The chip counts the pixels of a draw that nothing drawn before hides. Each of its four cores has counts of its own. */
+#define COUNTS_APART 4096u
+static uint8_t *counts;
+void gpu_count(int on, uint32_t which)
+{
+    if (!counts || !in_scene) return;
+    if (on) {
+        sceGxmSetFrontVisibilityTestIndex(context, which);
+        sceGxmSetFrontVisibilityTestOp(context, SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
+    }
+    sceGxmSetFrontVisibilityTestEnable(context, on ? SCE_GXM_VISIBILITY_TEST_ENABLED : SCE_GXM_VISIBILITY_TEST_DISABLED);
+}
+uint32_t gpu_counted(uint32_t which)
+{
+    uint32_t sum = 0;
+    if (!counts) return 1;
+    for (int core = 0; core < 4; ++core) {
+        volatile uint32_t *c = (volatile uint32_t *)(void *)(counts + core * COUNTS_APART) + which;
+        sum += *c; *c = 0;
+    }
+    return sum;
+}
+#endif
 static int begin_scene(const d3d_state *s)
 {
     if (!s->target || !context) return 0;
@@ -817,6 +841,13 @@ static int begin_scene(const d3d_state *s)
         sceGxmDepthStencilSurfaceSetForceStoreMode(&surface, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
         depth->drawn = frame;
     }
+#ifdef WORLD_TEST
+    if (!counts) {
+        counts = chip_memory(4 * COUNTS_APART, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_NC_RW, SCE_GXM_MEMORY_ATTRIB_RW);
+        memset(counts, 0, 4 * COUNTS_APART);
+        CHECK(sceGxmSetVisibilityBuffer(context, counts, COUNTS_APART));
+    }
+#endif
     if (!target || CHECK(sceGxmBeginScene(context, 0, target, NULL, NULL, plain ? screen_sync[back] : color->sync, plain ? &screen_surface[back] : &color->color,
                                           depth ? &surface : NULL)) < 0) return 0;
     in_scene = 1;

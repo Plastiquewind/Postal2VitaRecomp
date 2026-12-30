@@ -5,6 +5,7 @@
  * pieces that are in view and nearer than the end of the fog, and gives them to the renderer sorted by look.
  *
  * Left out: people, weapons, what the game changes in each frame, and moving textures. What was movable stays where it was at the start. */
+#include "later.h"
 #include "shim.h"
 #include "shaders.h"
 #include "world_test.h"
@@ -212,6 +213,8 @@ static void measure_ball(uint32_t n, const d3d_state *s, const d3d_draw *d)
 
 static uint32_t learning;                   /* how many objects are waited for in this frame */
 static void learn_draw(const d3d_state *s, const d3d_draw *d);
+static uint32_t body_waits(void);
+static void body_draw(const d3d_state *s, const d3d_draw *d);
 /* Some of the six directions of the whole-level frame are mirrored, and the engine then turns around which side of a triangle is left out. */
 static int mirrored(const d3d_state *s)
 {
@@ -219,10 +222,60 @@ static int mirrored(const d3d_state *s)
     const float turn = v[0] * (v[5] * v[10] - v[6] * v[9]) - v[1] * (v[4] * v[10] - v[6] * v[8]) + v[2] * (v[4] * v[9] - v[5] * v[8]);
     return turn * p[0] * p[5] < 0;
 }
+/* A texture that is laid over the world, as on terrain, or that reflects it gets its coordinates from the place or the reflection as the camera sees it, and a matrix that
+ * leads back from the camera to the world. A look keeps the way from the world to the texture; with_camera() puts that of the camera in front again. */
+static uint32_t by_camera(const d3d_state *l, int stage)
+{
+    const uint32_t kind = l->stage[stage][TS_TEXCOORD] >> 16;
+    return l->stage[stage][TS_TRANSFORM] && kind >= 1 && kind <= 3 ? kind : 0;
+}
+static void without_camera(d3d_state *l, const float *view)
+{
+    static struct { uint32_t kind; float m[16]; } laid[256];
+    static uint32_t count;
+    for (int i = 0; i < D3D_STAGES; ++i) {
+        const uint32_t kind = by_camera(l, i), flags = l->stage[i][TS_TRANSFORM];
+        float m[16];
+        uint32_t k = 0;
+        if (!kind) continue;
+        for (int row = 0; row < 4; ++row) for (int c = 0; c < 4; ++c) {
+            m[4 * row + c] = 0;
+            if ((!(flags & 256) && c >= (int)(flags & 7)) || (kind != 2 && row == 3)) continue;     /* not used */
+            for (int q = 0; q < (kind == 2 ? 4 : 3); ++q) m[4 * row + c] += (q == 3 ? row == 3 : view[4 * row + q]) * l->texture_matrix[i][4 * q + c];
+        }
+        /* From another direction the same comes out a little different. */
+        for (; k < count; ++k) {
+            int same = laid[k].kind == kind;
+            for (int e = 0; e < 16 && same; ++e) same = fabsf(laid[k].m[e] - m[e]) <= (e < 12 ? (kind == 2 ? 1e-6f : 1e-4f) : 4e-3f);
+            if (same) break;
+        }
+        if (k == count && count < 256) { laid[k].kind = kind; memcpy(laid[k].m, m, 64); ++count; }
+        memcpy(l->texture_matrix[i], k < count ? laid[k].m : m, 64);
+    }
+}
+static void with_camera(d3d_state *l, const float *view)
+{
+    for (int i = 0; i < D3D_STAGES; ++i) {
+        const uint32_t kind = by_camera(l, i);
+        float m[16];
+        if (!kind) continue;
+        memcpy(m, l->texture_matrix[i], 64);
+        for (int c = 0; c < 4; ++c) {
+            float moved = m[12 + c];
+            for (int row = 0; row < 3; ++row) {
+                const float q = view[row] * m[c] + view[4 + row] * m[4 + c] + view[8 + row] * m[8 + c];     /* turned back */
+                l->texture_matrix[i][4 * row + c] = q;
+                if (kind == 2) moved -= view[12 + row] * q;
+            }
+            l->texture_matrix[i][12 + c] = moved;
+        }
+    }
+}
 /* Takes out of a look what changes nothing, or belongs only to the direction it was collected in. The engine marks the parts of a view that lie behind a portal in the
  * stencil and tests for them; stages after the last one, and matrices that are not used, keep what an earlier draw left there. */
-static void tidy(d3d_state *l, int turned)
+static void tidy(d3d_state *l, const d3d_state *s)
 {
+    const int turned = mirrored(s);
     if (turned && l->render[RS_CULL] > 1) l->render[RS_CULL] ^= 1;
     l->render[RS_STENCIL] = 0;
     memset(&l->render[RS_STENCIL + 1], 0, 7 * sizeof l->render[0]);         /* its operations, comparison, value and masks */
@@ -234,6 +287,7 @@ static void tidy(d3d_state *l, int turned)
         memset(l->texture_matrix[i], 0, 64);
         for (int k = 0; k < 16; k += 5) l->texture_matrix[i][k] = 1;
     }
+    without_camera(l, s->view);
     memset(&l->viewport, 0, sizeof l->viewport);
 }
 /* The lights that are on, the brightest come first from the engine. */
@@ -254,6 +308,7 @@ void world_test_draw(const d3d_state *s, const d3d_draw *d)
 {
     ++draws;
     if (learning) learn_draw(s, d);
+    if (body_waits()) body_draw(s, d);
     if (ready || !collecting_materials) return;           /* the same frame starts with an ordinary picture, whose walls are parts of the ones that follow */
     const uint64_t began = host_ticks_us();
     if (!all && !(all = memory(sizeof *all))) { ready = 1; return; }
@@ -279,7 +334,7 @@ void world_test_draw(const d3d_state *s, const d3d_draw *d)
     d3d_state *l = (d3d_state *)(void *)look;
     memcpy(look, s, HEAD);
     memset(l->view, 0, 64); memset(l->world, 0, 64); memset(l->projection, 0, 64);
-    tidy(l, mirrored(s));
+    tidy(l, s);
     for (int i = 0; i < D3D_STREAMS; ++i) l->stream[i].buffer = NULL;
     l->indices = NULL;
     l->base_vertex = 0;
@@ -519,6 +574,7 @@ static int goes_on(const piece *p, const piece *q)
 #define MODEL_PIECES 2048u
 #define SHOWN 384u
 #define UNKNOWN 0xFFFFu
+#define RAW_INDICES 4u                      /* in an index buffer of the engine: the list */
 #define LEARNT 8u                           /* objects in one frame */
 #define TO_WORLD 0xA4u                      /* AActor's method: LocalToWorld(result) */
 #define DRAWN_AS 0x3Fu                      /* its DrawType; 8: a static mesh, 2: a mesh with bones */
@@ -651,21 +707,23 @@ static void things_find_models(void)
 }
 /* The engine leaves out small things that are far away, also in the frame that shows the whole level, and others come into being later. When one without a model
  * comes into view, the game draws one frame itself, and what it draws with that object's matrix becomes the model. */
-static struct { uint32_t thing, count, first; float reach; uint16_t lit; } learnt[LEARNT];
+static struct { uint32_t thing, count, first; float reach; uint16_t lit; const d3d_buffer *corners; } learnt[LEARNT];
 static uint32_t frame_number;
 static void learn_draw(const d3d_state *s, const d3d_draw *d)
 {
     static uint8_t look[HEAD] __attribute__((aligned(8)));
     uint32_t n = 0, k = 0;
-    while (n < learning && memcmp(thing[learnt[n].thing].world, s->world, 64)) ++n;
+    /* Two things on one bone have the same matrix. Each has its own vertices, and the game draws them in the order in which they are waited for. */
+    while (n < learning && (memcmp(thing[learnt[n].thing].world, s->world, 64) || (learnt[n].corners && learnt[n].corners != s->stream[0].buffer))) ++n;
+    for (uint32_t i = n + 1; i < learning; ++i) if (learnt[i].corners == s->stream[0].buffer && !memcmp(thing[learnt[i].thing].world, s->world, 64)) n = i;
     if (n == learning || d->vertices || s->layout.transformed || !d->index || !s->indices || d->index != s->indices->data || !s->layout.element[VR_POSITION].present) return;
-    if (s->indices->o.usage & 0x200 || s->indices->o.pool == 2 || pieces == PIECES || model_pieces == MODEL_PIECES) return;
+    if (pieces == PIECES || model_pieces == MODEL_PIECES) return;
     for (int i = 0; i < D3D_STREAMS; ++i) if (s->stream[i].buffer && (s->stream[i].buffer->o.usage & 0x200 || s->stream[i].buffer->o.pool == 2)) return;
     if (learnt[n].count && learnt[n].first + learnt[n].count != model_pieces) return;        /* another one came between; next time */
     d3d_state *l = (d3d_state *)(void *)look;
     memcpy(look, s, HEAD);
     memset(l->view, 0, 64); memset(l->world, 0, 64); memset(l->projection, 0, 64);
-    tidy(l, mirrored(s));
+    tidy(l, s);
     for (int i = 0; i < D3D_STREAMS; ++i) l->stream[i].buffer = NULL;
     l->indices = NULL; l->base_vertex = 0; l->render[RS_AMBIENT] = 0;
     const uint32_t lh = mix(77, look, HEAD / 4);
@@ -674,10 +732,20 @@ static void learn_draw(const d3d_state *s, const d3d_draw *d)
         if (looks == LOOKS) return;
         memcpy(all->look[k], look, HEAD); all->look_hash[looks++] = lh;
     }
+    d3d_buffer *indices = s->indices;
+    uint32_t first = d->first;
+    if (indices->o.usage & 0x200 || indices->o.pool == 2) {         /* they are written anew all the time: a copy */
+        if (d->primitive != 4 || d->index_size != 2 || !(indices = calloc(1, sizeof *indices))) return;
+        *indices = (d3d_buffer){.o = {.kind = 7, .format = F_INDEX16, .usage = 8, .pool = 1}, .length = 6 * d->count};
+        if (!gpu_buffer_new(indices)) { free(indices); return; }
+        memcpy(indices->data, (const uint8_t *)d->index + 2 * first, 6 * d->count);
+        first = 0;
+    }
+    learnt[n].corners = s->stream[0].buffer;
     piece *p = &all->piece[pieces];
     memset(p, 0, sizeof *p);
     for (int i = 0; i < D3D_STREAMS; ++i) p->stream[i] = s->stream[i].buffer;
-    p->indices = s->indices; p->primitive = d->primitive; p->count = d->count; p->first = d->first; p->low = d->low; p->used = d->used; p->base = s->base_vertex;
+    p->indices = indices; p->primitive = d->primitive; p->count = d->count; p->first = first; p->low = d->low; p->used = d->used; p->base = s->base_vertex;
     p->look = k; p->pass = learnt[n].count; p->section = pieces;
     measure_ball(pieces, s, d);
     float far = 0;
@@ -687,9 +755,11 @@ static void learn_draw(const d3d_state *s, const d3d_draw *d)
     if (!learnt[n].count++) { learnt[n].first = model_pieces; learnt[n].lit = s->render[RS_LIGHTING] ? lit_as(s) : 0; }
     model_piece[model_pieces++] = (uint16_t)pieces++;
 }
-int world_test_learning(void) { return learning != 0; }
+static void bodies_learnt(void);
+int world_test_learning(void) { return learning || body_waits(); }
 void world_test_learnt(void)
 {
+    bodies_learnt();
     if (!learning) return;
     uint32_t got = 0;
     for (uint32_t n = 0; n < learning; ++n) {
@@ -710,8 +780,377 @@ void world_test_learnt(void)
     learning = 0;
 }
 static int by_model(const void *a, const void *b) { return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b; }
+static void thing_show(const thing_kept *t)
+{
+    uint32_t color = 0;
+    object_light(t->actor, &color);
+    shown[shown_things].model = t->model; shown[shown_things].lit = t->lit; shown[shown_things].ambient = color | 0xFF000000u; shown[shown_things].reach = t->reach;
+    memcpy(shown[shown_things++].world, t->world, 64);
+}
+/* The place is given from the eye on. */
+static int in_picture(const world_camera *c, float x, float y, float z, float r)
+{
+    const float *v = c->view, a = c->projection[0], b = c->projection[5];
+    const float depth = x * v[2] + y * v[6] + z * v[10], side = fabsf(x * v[0] + y * v[4] + z * v[8]) * a, up = fabsf(x * v[1] + y * v[5] + z * v[9]) * b;
+    return depth >= -r && side - depth <= r * sqrtf(a * a + 1) && up - depth <= r * sqrtf(b * b + 1);
+}
+/* The game is to draw this one itself in this frame, so that its model becomes known. */
+static void thing_wanted(uint32_t i)
+{
+    const thing_kept *t = &thing[i];
+    if (frame_number < t->try_at || learning == LEARNT) return;
+    for (uint32_t n = 0; n < learning; ++n) if (thing[learnt[n].thing].mesh == t->mesh && thing[learnt[n].thing].skin == t->skin) return;
+    memset(&learnt[learning], 0, sizeof learnt[0]);
+    learnt[learning++].thing = i;
+}
+
+/* ---- people
+ * Everything with bones. The game's thread lets the game pose each one in view (98497A90), as its drawing would, and copies the bones, the matrix and the light. The second
+ * core moves the vertices (skin.c) into a buffer of ours and draws them. What hangs on a bone, a head or a weapon, is put into place by the game's own function and then
+ * treated like a person or a thing. The looks are learnt as those of things: the game draws a frame, and what it draws with that matrix is held against the sections of the
+ * mesh. A look belongs to a material of the mesh, so it is good for all levels of detail. */
+#define FOLK 256u
+#define BODIES 128u
+#define PASSES 8u                           /* in a body: draws of all its materials */
+#define SEEN 48u                            /* bodies and heads in a frame */
+#define BONES 8192u                         /* in a frame */
+#define SHAPES 256u
+#define CORNERS 24576u                      /* vertices in a frame */
+#define ON_BONE 0x138u                      /* AActor.AttachmentBone; 0: none */
+#define ATTACHED 0x114u
+#define MESH 0x14Cu
+#define DRAWN_AT 0x44u                      /* LastRenderTime */
+#define INSTANCE 0x8Cu                      /* UMesh's method: the instance for an actor */
+#define POSE 0x110u                         /* the instance's methods */
+#define MESH_TO_WORLD 0x114u
+#define PERSON_POSE 0x98227856u
+#define HANG 0x984A21B0u                    /* USkeletalMesh: (actor, what hangs on it) puts the latter to its bone */
+#define FILTER 0x24u                        /* FSceneNode's method: may this actor be seen */
+static uint32_t folk[FOLK], folk_number[FOLK], folks;
+static struct { uint32_t mesh, skin, passes, tries, try_at; struct { uint16_t look, material; } pass[PASSES]; } body[BODIES];
+static uint32_t bodies;
+static struct { uint32_t body, mesh, lod, count, ambient, lamps; float *bones; float world[16]; d3d_light lamp[LAMPS]; } seen[SEEN];
+static uint32_t seens;
+static float bones_kept[BONES][12] __attribute__((aligned(16)));
+static uint32_t bones_used;
+static struct { uint32_t lod; d3d_buffer indices; } shape[SHAPES];
+static uint32_t shapes;
+static struct { uint32_t body, lod, matched, start; float world[16]; } body_learnt[LEARNT];
+static uint32_t body_learning;
+
+static uint32_t method(uint32_t object, uint32_t which) { return MEM32(MEM32(object) + which); }
+static void folk_new(uint32_t a)
+{
+    if (!a || MEM8(a + DRAWN_AS) != 2 || !MEM32(a + MESH) || folks == FOLK) return;
+    const uint32_t number = MEM32(a + 4);
+    if (number >= sizeof known * 8 || known[number >> 5] >> (number & 31) & 1) return;
+    known[number >> 5] |= 1u << (number & 31);
+    folk[folks] = a; folk_number[folks++] = number;
+}
+/* The level of detail, as in 9849F440. */
+static uint32_t detail(uint32_t a, uint32_t mesh, uint32_t instance, uint32_t scene, float depth)
+{
+    const uint32_t port = MEM32(scene + 4), first = MEM32(mesh + 0x1A8), count = MEM32(mesh + 0x1AC), forced = MEM32(instance + 0x190);
+    const float wide = (float)(int32_t)MEM32(port + 0x84) * .7f / 640 + .3f, open = tanf(MEMF(MEM32(port + 0x30) + 0x270) * .008726646f);
+    const float fine = (float)(int32_t)MEM32(first + 0x18) * .75f / 250 + .25f, far = depth - MEMF(mesh + 0xE8);
+    const float x = fabsf(MEMF(a + 0x160)), y = fabsf(MEMF(a + 0x164)), z = fabsf(MEMF(a + 0x168)), size = x > y ? x > z ? x : z : y > z ? y : z;
+    const float worth = size * wide * 420 * MEMF(a + 0x15C) * MEMF(a + 0x70) * MEMF(mesh + 0xD8) / (MEMF(mesh + 0xDC) * open * (far > 1 ? far : 1) * fine);
+    uint32_t n = 0, now = MEM32(instance + 0xEC);
+    MEMF(instance + 0xF0) = worth;
+    if ((int32_t)forced > 0 && forced <= count) n = forced - 1;
+    else if (count > 1) {
+        while (n < count - 1 && MEMF(first + n * 0x11C + 0x104) >= worth) ++n;
+        if (now < n && MEMF(first + now * 0x11C + 0x108) + worth >= MEMF(first + now * 0x11C + 0x104)) n = now;
+    } else n = now;
+    MEM32(instance + 0xEC) = n;
+    return first + n * 0x11C;
+}
+/* The indices of one level of detail, in memory of the graphics chip. */
+static uint32_t shape_of(uint32_t lod)
+{
+    uint32_t n = 0;
+    while (n < shapes && shape[n].lod != lod) ++n;
+    if (n < shapes) return n;
+    const uint32_t from = MEM32(lod + 0x34 + RAW_INDICES), count = MEM32(lod + 0x34 + RAW_INDICES + 4);
+    if (shapes == SHAPES || !from || !count || count > 65536) {
+        static int said;
+        if (said++ < 3) for (uint32_t k = 0; k < 48; k += 4) host_log("WORLD a mesh without indices; at +%X: %X\n", (unsigned)(0x34 + k), (unsigned)MEM32(lod + 0x34 + k));
+        return UNKNOWN;
+    }
+    shape[n].lod = lod;
+    shape[n].indices = (d3d_buffer){.o = {.kind = 7, .format = F_INDEX16, .usage = 8, .pool = 1}, .length = 2 * count};
+    if (!gpu_buffer_new(&shape[n].indices)) return UNKNOWN;
+    memcpy(shape[n].indices.data, GPTR(from), 2 * count);
+    return shapes++;
+}
+/* What the engine makes of an actor before it draws it (98459420): the ball around it is at 64, the light without lamps at 74. */
+#define DRAWN_ACTOR 0x98459420u
+/* How bright a lamp is at a part of its reach (98B85630). */
+static float shine(float t) { return t > 1 ? 0 : 2 * (2 * t * t * t - 3 * t * t + 1); }
+/* The lamps of the rooms that an actor is in, the strongest first (as 98476FF0), given to the graphics chip as by SetLight (98B83A90): its fall-off is only a constant and a
+ * share of the distance, so that it is fitted to the near and the far side of the ball. Lamps that come and go, as the flash of a shot, are not in the lists of the rooms. */
+static uint32_t lamps_of(uint32_t a, uint32_t model, const float *ball, d3d_light *to)
+{
+    uint32_t found[LAMPS], n = 0, most = MEM8(a + 0x185);
+    float best[LAMPS];
+    if (MEM8(a + 0x19C) & 1) return 0;
+    if (most > LAMPS) most = LAMPS;
+    for (uint32_t q = 0; q < MEM32(a + 0xB0); ++q) {
+        const uint32_t first = MEM32(MEM32(model + 0xC0) + 20 * MEM32(MEM32(a + 0xAC) + 4 * q) + 4);
+        if (first == UINT32_MAX) continue;
+        for (uint32_t i = MEM32(model + 0xCC) + 4 * first; MEM32(i); i += 4) {
+            const uint32_t actor = MEM32(i), light = MEM32(actor + 0xD0);
+            if (!light || (MEM32(actor + 0x1DC) ^ MEM32(a + 0x1DC)) & 1) continue;
+            const float x = MEMF(light + 0x14) - ball[0], y = MEMF(light + 0x18) - ball[1], z = MEMF(light + 0x1C) - ball[2], d = x * x + y * y + z * z, reach = MEMF(light + 0x2C);
+            const int sun = MEM8(actor + 0x1CA) == 0x14;
+            uint32_t k = 0;
+            if (!sun && d > (reach + ball[3]) * (reach + ball[3])) continue;
+            while (k < n && found[k] != light) ++k;
+            if (k < n) continue;
+            const float worth = sun ? 1e30f : (1 - d / (reach * reach)) * MEMF(actor + 0x1CC);
+            for (k = n < most ? n++ : most; k && best[k - 1] <= worth; --k) if (k < most) { best[k] = best[k - 1]; found[k] = found[k - 1]; }
+            if (k < most) { best[k] = worth; found[k] = light; }
+        }
+    }
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t light = found[k], kind = MEM8(MEM32(light) + 0x1CA);
+        const int sun = kind == 0x14, cone = kind == 8 || kind == 12;
+        d3d_light *l = &to[k];
+        memset(l, 0, sizeof *l);
+        l->type = sun ? 3 : cone ? 2 : 1;
+        for (int i = 0; i < 3; ++i) l->diffuse[i] = MEMF(light + 4 + 4 * i) * (sun ? .875f : cone ? .1f : .5f);
+        if (sun || cone) memcpy(l->direction, GPTR(light + 0x20), 12);
+        if (sun) continue;
+        memcpy(l->position, GPTR(light + 0x14), 12);
+        l->range = MEMF(light + 0x2C);
+        if (cone) l->phi = 1.5707964f;
+        const float x = l->position[0] - ball[0], y = l->position[1] - ball[1], z = l->position[2] - ball[2], d = sqrtf(x * x + y * y + z * z), reach = l->range;
+        const float near = (d > ball[3] ? d - ball[3] : 0) + 1, far = (d + ball[3] < reach ? d + ball[3] : reach) - 1, at_near = 1 / shine(near / reach), at_far = 1 / shine(far / reach);
+        const float even = at_near - (at_far - at_near) / (far - near) * near;
+        l->attenuation[0] = even > 0 ? even : 0;
+        l->attenuation[1] = (at_near - l->attenuation[0]) / near;
+        l->diffuse[3] = 1;
+    }
+    return n;
+}
+static uint32_t version = 0x40000000u;
+/* ---- who can be seen
+ * To pose a person takes 0.3 ms, and most of those in the direction of view stand behind walls. So the graphics chip is asked: after the world is drawn, a box around each of
+ * them is drawn that changes nothing, and the chip counts its pixels that nothing hides. The answer is read three pictures later. Someone near, or not asked about, counts as
+ * seen. A PC test sees everybody. */
+#define ASKED 64u
+#define NEAR_ENOUGH 250.f
+static struct { uint32_t number; float at[3]; } ask[3][ASKED];
+static uint32_t asks[3], ask_turn, ask_drawn[3];
+static struct { uint32_t number, frame; } behind[1024];     /* by the number of the object: when it was last found hidden */
+static uint32_t people_hidden;
+static int can_be_seen(uint32_t number, const float *at, float distance2)
+{
+    if (distance2 < NEAR_ENOUGH * NEAR_ENOUGH || asks[ask_turn] == ASKED) return 1;
+    ask[ask_turn][asks[ask_turn]].number = number;
+    memcpy(ask[ask_turn][asks[ask_turn]++].at, at, 12);
+    /* An older answer is from before the view turned away. */
+    return behind[number & 1023].number != number || frame_number - behind[number & 1023].frame > 4;
+}
+#ifdef __vita__
+/* On the second core, once all that hides is drawn. */
+static void draw_asked(const float *v, const float *projection, const d3d_state *whole)
+{
+    static d3d_state s;
+    static const uint16_t box[36] = {0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3};
+    memset(&s, 0, sizeof s);
+    s.render[RS_ZENABLE] = 1; s.render[RS_ZFUNC] = 4; s.render[RS_CULL] = 1; s.render[RS_FILLMODE] = 3; s.render[RS_SHADEMODE] = 2;
+    for (int i = 0; i < D3D_STAGES; ++i) {
+        s.stage[i][TS_COLOROP] = s.stage[i][TS_ALPHAOP] = 1;
+        for (int k = 0; k < 16; k += 5) s.texture_matrix[i][k] = 1;
+    }
+    s.layout.element[VR_POSITION].type = VT_FLOAT3; s.layout.element[VR_POSITION].present = 1;
+    memcpy(s.view, v, 64); memcpy(s.projection, projection, 64);
+    for (int k = 0; k < 16; k += 5) s.world[k] = 1;
+    s.target = whole->target; s.depth = whole->depth; s.viewport = whole->viewport;
+    s.version.shaders = s.version.vertex = s.version.fragment = s.version.layout = ++version;
+    for (uint32_t i = 0; i < asks[ask_turn]; ++i) {
+        float corner[8][3];
+        const float *at = ask[ask_turn][i].at;
+        for (int k = 0; k < 8; ++k) { corner[k][0] = at[0] + (k & 1 ? 70 : -70); corner[k][1] = at[1] + (k & 2 ? 70 : -70); corner[k][2] = at[2] + (k & 4 ? 100 : -90); }
+        const d3d_draw d = {4, 12, 0, box, 2, (const uint8_t *)corner, 12, 0, 8};
+        gpu_count(1, ask_turn * ASKED + i);
+        gpu_draw(&s, &d);
+    }
+    gpu_count(0, 0);
+    ask_drawn[ask_turn] = 1;
+}
+#endif
+/* On the game's thread, before the next ones are asked about. */
+static void read_asked(void)
+{
+    ask_turn = (ask_turn + 1) % 3;
+    for (uint32_t i = 0; i < asks[ask_turn]; ++i) {
+        const uint32_t number = ask[ask_turn][i].number;
+        int seen_now = 1;
+#ifdef __vita__
+        seen_now = gpu_counted(ask_turn * ASKED + i) || !ask_drawn[ask_turn];       /* the game may have drawn that picture itself */
+#endif
+        if (!seen_now) { behind[number & 1023].number = number; behind[number & 1023].frame = frame_number; }
+        else if (behind[number & 1023].number == number) behind[number & 1023].number = 0;
+    }
+    asks[ask_turn] = ask_drawn[ask_turn] = 0;
+}
+static uint32_t people_near, people_posed, people_worn, people_frames, people_late;
+static uint64_t people_time, pose_time;
+static void person_show(uint32_t a, uint32_t scene, const world_camera *c, int deep)
+{
+    static float matrix[16];
+    static uint32_t size;
+    const uint32_t mesh = MEM32(a + MESH), skins = MEM32(a + of.skins + 4), skin = skins && skins < 32 ? mix(9, GPTR(MEM32(a + of.skins)), skins) : 0;
+    uint32_t b = 0;
+    while (b < bodies && (body[b].mesh != mesh || body[b].skin != skin)) ++b;
+    if (b < bodies && !body[b].passes && frame_number < body[b].try_at) { ++people_late; return; }      /* not known, and not to be learnt now: no pose is needed */
+    g_ecx = mesh;
+    const uint32_t instance = guest_call(method(mesh, INSTANCE), 1, (uint32_t[]){a}, 1);
+    if (!instance || method(instance, POSE) != PERSON_POSE || (int32_t)MEM32(mesh + 0x1AC) <= 0) return;
+    const uint64_t began = host_ticks_us();
+    MEM32(instance + 0x19C) = 0;
+    g_ecx = instance;
+    guest_call(PERSON_POSE, 6, (uint32_t[]){a, scene, 0, 0, ADDRESS(&size), 0}, 1);
+    g_ecx = instance;
+    guest_call(method(instance, MESH_TO_WORLD), 1, (uint32_t[]){ADDRESS(matrix)}, 1);
+    pose_time += host_ticks_us() - began;
+    ++people_posed;
+    MEMF(a + DRAWN_AT) = MEMF(MEM32(a + 0x80) + 0x2C4);
+    const uint32_t count = MEM32(instance + 0xB4);
+    const float *from = GPTR(MEM32(instance + 0xB0)), *v = c->view;
+    float world[16], at[3];
+    memcpy(world, matrix, 64);
+    if (!count || seens == SEEN || bones_used + count > BONES) return;
+    for (int k = 0; k < 3; ++k) at[k] = from[0] * world[k] + from[1] * world[4 + k] + from[2] * world[8 + k] + world[12 + k];
+    const uint32_t lod = detail(a, mesh, instance, scene, at[0] * v[2] + at[1] * v[6] + at[2] * v[10] + v[14]);
+    if (b == bodies && bodies < BODIES) { memset(&body[b], 0, sizeof body[b]); body[b].mesh = mesh; body[b].skin = skin; ++bodies; }
+    if (b < BODIES && !body[b].passes) {
+        uint32_t n = 0;
+        ++people_late;
+        while (n < body_learning && body_learnt[n].body != b) ++n;
+        if (n == body_learning && n < LEARNT && frame_number >= body[b].try_at) {
+            body_learnt[n].body = b; body_learnt[n].lod = lod; body_learnt[n].matched = 0;
+            memcpy(body_learnt[n].world, world, 64);
+            ++body_learning;
+        }
+    } else if (b < BODIES) {
+        static uint32_t record[0x20];
+        g_ecx = ADDRESS(record);
+        guest_call(DRAWN_ACTOR, 1, &a, 1);
+        const uint32_t color = record[0x74 / 4] >> 1 & 0x7F7F7F;                /* the lamps and this count twice for people */
+        seen[seens].body = b; seen[seens].mesh = mesh; seen[seens].lod = shape_of(lod); seen[seens].count = count; seen[seens].ambient = color | 0xFF000000u;
+        seen[seens].lamps = lamps_of(a, MEM32(scene + 0x1BC), (const float *)(const void *)&record[0x64 / 4], seen[seens].lamp);
+        seen[seens].bones = bones_kept[bones_used];
+        memcpy(seen[seens].bones, from, 48 * count);
+        memcpy(seen[seens].world, world, 64);
+        bones_used += count;
+        if (seen[seens].lod != UNKNOWN) ++seens;
+    }
+    if (deep > 3) return;
+    for (uint32_t i = 0; i < MEM32(a + ATTACHED + 4); ++i) {
+        const uint32_t w = MEM32(MEM32(a + ATTACHED) + 4 * i), bone = w ? MEM32(w + ON_BONE) : 0;
+        if (!bone || MEM8(w + 0x28) & 0x10) continue;
+        MEM32(w + ON_BONE) = 0;                             /* or it would be refused, as in 9845EE60 */
+        g_ecx = scene;
+        const uint32_t may = guest_call(method(scene, FILTER), 1, &w, 1);
+        MEM32(w + ON_BONE) = bone;
+        if (!may) continue;
+        g_ecx = mesh;
+        if (!guest_call(HANG, 2, (uint32_t[]){a, w}, 1)) continue;
+        ++people_worn;
+        if (MEM8(w + DRAWN_AS) == 2 && MEM32(w + MESH)) { person_show(w, scene, c, deep + 1); continue; }
+        if (MEM8(w + DRAWN_AS) != 8 || !MEM32(w + STATIC_MESH)) continue;
+        uint32_t t = 0;
+        while (t < things && thing[t].actor != w) ++t;
+        if (t == things) { thing_new(w, 0); if (t == things) continue; }
+        thing_look(&thing[t]);
+        MEMF(w + DRAWN_AT) = MEMF(MEM32(w + 0x80) + 0x2C4);
+        if (thing[t].model == UNKNOWN) thing_wanted(t);
+        else if (shown_things < SHOWN) thing_show(&thing[t]);
+    }
+}
+static void people_copy(uint32_t level, const world_camera *c, uint32_t scene, const float *eye)
+{
+    static uint32_t next, count_before;
+    const uint64_t began = host_ticks_us();
+    const uint32_t list = MEM32(level + 0x2C), count = MEM32(level + 0x30), objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
+    const float end = (c->fog.end > 0 ? c->fog.end : 65536) + 150;
+    for (uint32_t i = count_before && count_before < count ? count_before : count_before ? count : 2; i < count; ++i) folk_new(MEM32(list + 4 * i));
+    count_before = count;
+    for (uint32_t i = 0; i < 64; ++i) { if (++next >= count) next = 2; if (next < count) folk_new(MEM32(list + 4 * next)); }
+    seens = bones_used = body_learning = 0;
+    read_asked();
+    for (uint32_t i = 0; i < folks; ++i) {
+        const uint32_t a = folk[i];
+        if (folk_number[i] >= last || MEM32(objects + 4 * folk_number[i]) != a || MEM32(a + of.gone) & of.gone_bit) {
+            known[folk_number[i] >> 5] &= ~(1u << (folk_number[i] & 31));
+            --folks; folk[i] = folk[folks]; folk_number[i] = folk_number[folks]; --i;
+            continue;
+        }
+        if (MEM32(a + of.hidden) & of.hidden_bit || MEM8(a + DRAWN_AS) != 2 || !MEM32(a + MESH) || (MEM32(a + BASE) && MEM32(a + ON_BONE))) continue;
+        const float x = MEMF(a + PLACE) - eye[0], y = MEMF(a + PLACE + 4) - eye[1], z = MEMF(a + PLACE + 8) - eye[2];
+        if (x * x + y * y + z * z > end * end || !in_picture(c, x, y, z, 120)) continue;
+        ++people_near;
+        g_ecx = scene;
+        if (!guest_call(method(scene, FILTER), 1, &a, 1)) continue;
+        if (!can_be_seen(folk_number[i], GPTR(a + PLACE), x * x + y * y + z * z)) { ++people_hidden; continue; }
+        person_show(a, scene, c, 0);
+    }
+    people_time += host_ticks_us() - began;
+    if (++people_frames == 200) {
+        host_log("WORLD people: %u known, in 100 frames %u near, %u of them hidden, %u posed, %u things on bones, %u without a look; %u bodies, %u shapes; %u us a frame, %u of them to pose\n", (unsigned)folks, (unsigned)(people_near / 2), (unsigned)(people_hidden / 2),
+                 (unsigned)(people_posed / 2), (unsigned)(people_worn / 2), (unsigned)(people_late / 2), (unsigned)bodies, (unsigned)shapes, (unsigned)(people_time / 200), (unsigned)(pose_time / 200));
+        people_near = people_hidden = people_posed = people_worn = people_late = people_frames = 0; people_time = pose_time = 0;
+    }
+}
+/* A draw of the game itself, with the matrix of a body that is waited for. */
+static void body_draw(const d3d_state *s, const d3d_draw *d)
+{
+    static uint8_t look[HEAD] __attribute__((aligned(8)));
+    uint32_t n = 0, k = 0, first = 0, q = 0;
+    while (n < body_learning && memcmp(body_learnt[n].world, s->world, 64)) ++n;
+    if (n == body_learning || d->primitive != 4) return;
+    const uint32_t lod = body_learnt[n].lod, sections = MEM32(lod + 0x1C), count = MEM32(lod + 0x20), b = body_learnt[n].body;
+    /* The indices of several meshes may share a buffer, so the first draw tells where this one's begin. */
+    for (; k < count; first += 3 * MEM16(sections + 20 * k++ + 0x12))
+        if (MEM16(sections + 20 * k + 0x12) == d->count && (!body_learnt[n].matched || first + body_learnt[n].start == d->first)) break;
+    if (k == count) {
+        host_log("WORLD a draw of a body that fits no section: %u triangles from %u on, its first section has %u, there are %u\n", (unsigned)d->count, (unsigned)d->first, count ? (unsigned)MEM16(sections + 0x12) : 0, (unsigned)count);
+        return;
+    }
+    if (!body_learnt[n].matched) { body_learnt[n].matched = 1; body_learnt[n].start = d->first - first; }
+    if (body[b].passes == PASSES) return;
+    d3d_state *l = (d3d_state *)(void *)look;
+    memcpy(look, s, HEAD);
+    memset(l->view, 0, 64); memset(l->world, 0, 64); memset(l->projection, 0, 64);
+    tidy(l, s);
+    for (int i = 0; i < D3D_STREAMS; ++i) l->stream[i].buffer = NULL;
+    l->indices = NULL; l->base_vertex = 0; l->render[RS_AMBIENT] = 0;
+    const uint32_t lh = mix(77, look, HEAD / 4);
+    while (q < looks && all->look_hash[q] != lh) ++q;
+    if (q == looks) {
+        if (looks == LOOKS) return;
+        memcpy(all->look[q], look, HEAD); all->look_hash[looks++] = lh;
+    }
+    body[b].pass[body[b].passes].look = (uint16_t)q; body[b].pass[body[b].passes++].material = MEM16(sections + 20 * k);
+}
+static uint32_t body_waits(void) { return body_learning; }
+static void bodies_learnt(void)
+{
+    if (!body_learning) return;
+    uint32_t got = 0, draws_got = 0;
+    for (uint32_t n = 0; n < body_learning; ++n) {
+        const uint32_t b = body_learnt[n].body;
+        got += body[b].passes != 0; draws_got += body[b].passes;
+        if (!body[b].passes) { ++body[b].tries; body[b].try_at = frame_number + (30u << (body[b].tries < 6 ? body[b].tries : 6)); }
+    }
+    host_log("WORLD frame %u: %u of %u bodies learnt, with %u draws; %u bodies, %u looks\n", (unsigned)frame_number, (unsigned)got, (unsigned)body_learning, (unsigned)draws_got, (unsigned)bodies, (unsigned)looks);
+    body_learning = 0;
+}
 /* What the second core will draw of them. */
-static void things_copy(uint32_t level, const world_camera *c)
+static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
 {
     static uint32_t next, count_before, frames, looked, without, copied;
     static uint64_t time;
@@ -740,22 +1179,14 @@ static void things_copy(uint32_t level, const world_camera *c)
         if (MEM32(a + BASE) && MEM8(MEM32(a + BASE) + DRAWN_AS) == 2) continue;         /* worn by someone; comes with the people */
         thing_look(t);
         if (t->model == UNKNOWN) {
-            const float depth = x * v[2] + y * v[6] + z * v[10], side = fabsf(x * v[0] + y * v[4] + z * v[8]) * c->projection[0], up = fabsf(x * v[1] + y * v[5] + z * v[9]) * c->projection[5];
             ++without;
-            if (frame_number < t->try_at || learning == LEARNT || depth < 0 || side > depth || up > depth) continue;
-            uint32_t n = 0;
-            while (n < learning && (thing[learnt[n].thing].mesh != t->mesh || thing[learnt[n].thing].skin != t->skin)) ++n;
-            if (n < learning) continue;
-            memset(&learnt[n], 0, sizeof learnt[n]);
-            learnt[learning++].thing = i;
+            if (in_picture(c, x, y, z, 0)) thing_wanted(i);
             continue;
         }
         if (shown_things == SHOWN) break;
-        uint32_t color = 0;
-        object_light(a, &color);
-        shown[shown_things].model = t->model; shown[shown_things].lit = t->lit; shown[shown_things].ambient = color | 0xFF000000u; shown[shown_things].reach = t->reach;
-        memcpy(shown[shown_things++].world, t->world, 64);
+        thing_show(t);
     }
+    people_copy(level, c, scene, eye);
     qsort(shown, shown_things, sizeof *shown, by_model);
     copied += shown_things;
     time += host_ticks_us() - began;
@@ -770,7 +1201,7 @@ void world_test_scene(world_camera *c, uint32_t scene)
     const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx, level = MEM32(MEM32(MEM32(MEM32(scene + 4) + 0x30) + 0x80) + 0x84);
     if (!ready && !things_noted) things_note(level);         /* whether this is the frame that shows the whole level, only the second core knows */
     world_camera_of(c, scene);
-    if (ready && pieces) things_copy(level, c);
+    if (ready && pieces) things_copy(level, c, scene);
     g_eax = eax; g_ecx = ecx; g_edx = edx;
 }
 
@@ -804,20 +1235,20 @@ static void frame_over(void)
         memset(all->table, 0, sizeof all->table);
         pieces = looks = places = own_used = lits = 0;
     }
-    if (!ready) { things = things_noted = 0; memset(known, 0, sizeof known); }
+    if (!ready) { things = things_noted = folks = 0; memset(known, 0, sizeof known); }
     draws = 0;
 }
 
 static struct { uint32_t frames, draws, triangles, looks, sky; uint64_t picking, drawing, most; } sums;
 static uint32_t bits_of(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 
-static uint32_t version = 0x40000000u;
 static int take_look(d3d_state *s, uint32_t look, const float *v, const float *projection, const world_fog *fog, const d3d_state *whole)
 {
     ++sums.looks;
     memcpy(s, all->look[look], HEAD);
     memcpy(s->view, v, 64);
     memcpy(s->projection, projection, 64);
+    with_camera(s, v);
     /* What adds light or darkens has a fog color of its own, which changes nothing. */
     if (s->render[RS_FOGCOLOR] == fog_color) s->render[RS_FOGCOLOR] = fog->color;
     s->render[RS_FOGSTART] = bits_of(fog->end > 0 ? fog->start : 1e6f);
@@ -866,6 +1297,52 @@ static void draw_things(const float *v, const float *projection, const world_fog
         }
     }
     things_time += host_ticks_us() - began;
+}
+
+/* People and heads. The vertices of three frames are kept, as the graphics chip may still read those of the last two. */
+static uint32_t body_draws, body_corners;
+static uint64_t skin_time, body_time;
+static void draw_people(const float *v, const float *projection, const world_fog *fog, const d3d_state *whole, int over)
+{
+    static d3d_state s;
+    static d3d_buffer corners = {.o = {.kind = 6, .usage = 8, .pool = 1}, .length = 3 * CORNERS * 32};
+    static uint32_t turn, at[SEEN];
+    if (!corners.data && !gpu_buffer_new(&corners)) return;
+    const uint64_t began = host_ticks_us();
+    if (!over) {
+        turn = (turn + 1) % 3;
+        for (uint32_t i = 0, used = 0; i < seens; ++i) {
+            const uint32_t lod = shape[seen[i].lod].lod, count = MEM32(lod + 0x18);
+            at[i] = UINT32_MAX;
+            if (used + count > CORNERS) continue;
+            at[i] = turn * CORNERS + used;
+            skin_later(3, lod, seen[i].mesh, seen[i].bones, seen[i].count, corners.data + 32 * at[i]);
+            used += count; body_corners += count;
+        }
+        ++corners.version;
+        skin_time += host_ticks_us() - began;
+    }
+    for (uint32_t i = 0; i < seens; ++i) {
+        const uint32_t b = seen[i].body, lod = shape[seen[i].lod].lod, sections = MEM32(lod + 0x1C), count = MEM32(lod + 0x20);
+        if (at[i] == UINT32_MAX) continue;
+        for (uint32_t n = 0; n < body[b].passes; ++n) {
+            const d3d_state *l = (const d3d_state *)(const void *)all->look[body[b].pass[n].look];
+            if ((l->render[RS_ALPHABLEND] != 0) != over || !take_look(&s, body[b].pass[n].look, v, projection, fog, whole)) continue;
+            for (int q = 0; q < D3D_STREAMS; ++q) s.stream[q].buffer = q ? NULL : &corners;
+            s.indices = &shape[seen[i].lod].indices; s.base_vertex = at[i];
+            memcpy(s.world, seen[i].world, 64);
+            s.render[RS_AMBIENT] = seen[i].ambient;
+            for (uint32_t q = 0; q < LAMPS; ++q) { s.light_on[q] = q < seen[i].lamps; if (q < seen[i].lamps) s.light[q] = seen[i].lamp[q]; }
+            for (uint32_t k = 0, first = 0; k < count; first += 3 * MEM16(sections + 20 * k++ + 0x12)) {
+                const uint32_t triangles = MEM16(sections + 20 * k + 0x12), low = MEM16(sections + 20 * k + 4), high = MEM16(sections + 20 * k + 6);
+                if (!triangles || MEM16(sections + 20 * k) != body[b].pass[n].material) continue;
+                const d3d_draw d = {4, triangles, first, s.indices->data, 2, NULL, 0, low, high - low + 1};
+                gpu_draw(&s, &d);
+                ++body_draws; sums.triangles += triangles;
+            }
+        }
+    }
+    body_time += host_ticks_us() - began;
 }
 
 /* Draws the pieces that `v` shows, up to the end of the fog; with `only` those of that list. */
@@ -940,8 +1417,13 @@ void world_test_draw_all(const world_camera *c)
     }
     sums.draws += draw_view(c->view, c->projection, &c->fog, NULL, 0, split, &whole);
     draw_things(c->view, c->projection, &c->fog, &whole, 0);
+    draw_people(c->view, c->projection, &c->fog, &whole, 0);
+#ifdef __vita__
+    draw_asked(c->view, c->projection, &whole);
+#endif
     sums.draws += draw_view(c->view, c->projection, &c->fog, NULL, split, fixed_pieces - split, &whole);
     draw_things(c->view, c->projection, &c->fog, &whole, 1);
+    draw_people(c->view, c->projection, &c->fog, &whole, 1);
     const uint64_t took = host_ticks_us() - began;
     if (took > sums.most) sums.most = took;
     if (++sums.frames == 100) {
@@ -949,6 +1431,8 @@ void world_test_draw_all(const world_camera *c)
                  (unsigned)(sums.drawing / 100), (unsigned)sums.most, (unsigned)(sums.draws / 100), (unsigned)(sums.sky / 100), (unsigned)(sums.triangles / 100), (unsigned)(sums.looks / 100), (unsigned)c->fog.end);
         host_log("WORLD objects: %u in view and %u draws a frame, in %u us\n", (unsigned)(things_in_view / 100), (unsigned)(thing_draws / 100), (unsigned)(things_time / 100));
         things_in_view = thing_draws = 0; things_time = 0;
+        host_log("WORLD people drawn: %u draws and %u vertices a frame, %u us to move them, %u us together\n", (unsigned)(body_draws / 100), (unsigned)(body_corners / 100), (unsigned)(skin_time / 100), (unsigned)(body_time / 100));
+        body_draws = body_corners = 0; skin_time = body_time = 0;
         memset(&sums, 0, sizeof sums);
     }
 }
@@ -1007,13 +1491,14 @@ int world_test_ready(void) { return ready && pieces; }
 /* On a PC, to look at it: with P2_OURS, all from that number on are drawn over by the test. */
 static world_camera of_scene;
 void __real_sub_984774B0(void);
+void second_core_wait(void);
 void __wrap_sub_984774B0(void);
 void __wrap_sub_984774B0(void)
 {
     const uint32_t scene = MEM32(g_esp + 4);
     if (!MEM32(scene + 8)) world_test_scene(&of_scene, scene);
     __real_sub_984774B0();
-    if (!MEM32(MEM32(g_esp) + 8)) world_test_learnt();
+    if (!MEM32(MEM32(g_esp) + 8)) { second_core_wait(); world_test_learnt(); }
 }
 void world_test_present(void)
 {

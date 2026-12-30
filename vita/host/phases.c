@@ -777,22 +777,16 @@ static void note_shown(uint32_t actor)
 }
 #ifdef WORLD_TEST
 #include "world_test.h"
-/* What the second core would need of the game's things: the camera, and for each actor on the screen its place and what it is drawn with (its first 0x300 bytes stand in
- * for that) and the bones of people. Copied and timed; only the camera is used. */
+/* What the second core needs of the game's things: the camera, what moves, and the bones of people. */
 static world_camera camera;
 static void copy_for_world(uint32_t scene)
 {
-    static uint8_t bones[32][0x3000];
     static uint64_t took;
-    static uint32_t frames, people;
+    static uint32_t frames;
     const uint64_t began = host_ticks_us();
     world_test_scene(&camera, scene);
-    uint32_t n = 0;
-    /* No pose is made while the scene is out, so memory of the same size is copied for five people: 64 bones of 48 bytes, and as much again for the state of animations. */
-    for (; n < 5; ++n) memcpy(bones[n], GPTR(MEM32(GOBJECTS) + 0x3000 * (n + 1)), 0x1800);
-    __asm__ volatile("" : : "r"(bones) : "memory");      /* or the compiler leaves the copies out */
-    people += n; took += host_ticks_us() - began;
-    if (++frames == 200) { host_log("WORLD copy: %u us a frame for %u actors and %u people\n", (unsigned)(took / 200), (unsigned)shown_count, (unsigned)(people / 200)); took = frames = people = 0; }
+    took += host_ticks_us() - began;
+    if (++frames == 200) { host_log("WORLD copy: %u us a frame\n", (unsigned)(took / 200)); took = frames = 0; }
 }
 #endif
 static void scene_out(void)
