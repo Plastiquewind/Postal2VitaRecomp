@@ -1206,3 +1206,22 @@ nothing, as the player was never moved. In the street a frame that the game draw
 
 **Still missing:** particles, marks on walls, shadows. **Not handled:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away.
 No other level was tried, and no crowd or dead body was looked at closely.
+
+## Fog at 20 m, and people behind it (run 200, 31 December)
+
+The first release keeps the game's own drawing. `do survey 1`, settings in turns in one scene of `suburbs-3`, measuring build. Mean frame in ms; in brackets how many rounds were faster than the first row in the same round.
+
+| setting | quiet street, two views, 8 rounds | fight with the pistol, 23 rounds |
+|---|---|---|
+| fog ends at 25 m, the default until now | 33.5 | 44.3 |
+| fog ends at 20 m | 30.5 (8) | 40.8 (19) |
+| fog at 20 m, rare updates behind it | 29.8 (7) | 38.7 (22) |
+| fog at 20 m, only the 10 nearest people awake | 28.5 (7) | 37.2 (23) |
+
+**The third row is the default now** (`GeneralFogEnd=1600`, `GeneralFogStart=240`, and `sight` in `far_ticks.c`). People, their minds and what they carry, a metre or more behind the end of the fog, get an update in every eighth frame
+at most and at least every 0.4 s, with the time in between added. Nobody is taken away, unlike in the last row, and all 38 stay awake. The rule reads the fog of the player's zone in every frame, so it follows a sniper's rifle, and does
+nothing where there is no fog. In a fight single rounds still took up to 44 ms with it. The pictures of the street differ little: the houses at its end are paler.
+
+`FAR_TICKS_CHECK` in `suburbs-3`, `EastMall`, `parade` and `Industry` on the PC, with the fog still at 25 m: nobody lost time by the rule. In `EastMall` one head misses 0.18 s at the start of the level, with the rule and without it.
+Not measured: the speed in other levels and indoors, and what a person behind the fog does when shot at from afar.
+A saved game keeps the fog it was saved with until the next level.

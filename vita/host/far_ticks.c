@@ -52,6 +52,7 @@ enum { ALL = 2 };                           /* kind of an update: not only the p
 #define UNSEEN 1.0                          /* seconds */
 #define LONGEST 0.4f                        /* what the game itself gives an update at most */
 #define RAREST 4u                           /* every so many frames at most */
+#define IN_FOG 8u                           /* the same for people and their things behind the end of the fog, where nobody can see them */
 
 /* The time that an actor was not told of yet. It counts only if it is of the frame before, or of this one: the game updates
  * things that people carry twice in every frame. */
@@ -60,6 +61,9 @@ typedef struct { uint32_t actor, name, frame; float owed; int overdue; } debt;
 static debt debts[DEBTS];
 
 int far_ticks_as_before;                    /* the trial in phases.c: only what is over 30 m away and out of sight waits */
+int far_ticks_fog = 1;                      /* a trial in survey.c turns the rule for the fog off */
+static float fog_ends;                      /* squared, with a metre more; 0: there is none */
+static uint32_t in_fog;                     /* every so many frames, for those behind it */
 static uint32_t period;                     /* of the actor that far_bearer looked at last: its turn comes every so many frames */
 static uint32_t level, frame, self, every, updated, left_out;
 static double now;
@@ -130,6 +134,20 @@ static uint8_t has_things[4096];            /* a mark for each owner that somebo
 #define OBJECTS 16384u
 static struct { uint32_t actor, name, until, order; } resting[OBJECTS];
 
+/* How far one can see where the player is. The fog changes with the zone, and with a sniper's rifle in the hands. */
+static float sight(void)
+{
+    static uint32_t region, end, fog, has, known;
+    if (!known++) {
+        region = object_variable("Actor", "Region"); end = object_variable("ZoneInfo", "DistanceFogEnd"); fog = object_switch("ZoneInfo", "bDistanceFog"); has = object_variable("ZoneInfo", "bDistanceFog");
+        if (!region || !end || !fog || !has) { host_log("far_ticks: the fog was not found\n"); region = 0; }
+    }
+    const uint32_t zone = region && player_pawn ? MEM32(player_pawn + region) : 0;
+    if (!zone || !(MEM32(zone + has) & fog) || !far_ticks_fog) return 0;
+    const float far = MEMF(zone + end) + 80;
+    return far * far;
+}
+
 static void new_frame(uint32_t of_level, float seconds)
 {
     /* It happened once: tune.py had the engine call StaticLoadObject directly, and changing the level ran out of memory. */
@@ -148,6 +166,9 @@ static void new_frame(uint32_t of_level, float seconds)
 #endif
     player = find_player(level);
     player_pawn = MEM32(player + PAWN);
+    fog_ends = sight();
+    in_fog = seconds > 0 ? (uint32_t)(LONGEST / seconds) : 1;
+    if (in_fog > IN_FOG) in_fog = IN_FOG;
     memcpy(eye, GPTR((player_pawn ? player_pawn : player) + PLACE), sizeof eye);
     sound_look_ahead(level);
 }
@@ -179,6 +200,7 @@ static uint32_t far_bearer(uint32_t actor, int kind)
     if (MEM8(who + PHYSICS) > WALKING) return 0;                             /* it falls, or something moves it */
     const float x = MEMF(who + PLACE) - eye[0], y = MEMF(who + PLACE + 4) - eye[1], z = MEMF(who + PLACE + 8) - eye[2];
     const float distance = x * x + y * y + z * z;
+    if (fog_ends > 0 && distance > fog_ends && !far_ticks_as_before && in_fog > every) { period = in_fog; return who; }
     period = hidden && (distance > FAR * FAR || ((kind == 0 || kind == 3) && !updates_as_before)) ? every : 2;
     return distance > (far_ticks_as_before ? FAR * FAR : hidden ? NEARER * NEARER : SEEN_FAR * SEEN_FAR) ? who : 0;
 }

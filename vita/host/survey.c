@@ -20,8 +20,8 @@
 
 enum { SETTINGS = 4, STRETCH = 100, SETTLE = 20, MOST = 256 };
 enum { ALL = -2, NO_PASSERS_BY = -1 };       /* else so many of the nearest people */
-static const struct { const char *name; float fog; int people; } setting[SETTINGS] = {
-    {"fog at 30 m, as now", 2400, ALL}, {"fog at 25 m", 2000, ALL}, {"fog at 20 m", 1600, ALL}, {"the 10 nearest people", 2400, 10}};
+static const struct { const char *name; float fog; int people, rare; } setting[SETTINGS] = {    /* rare: people behind the fog get fewer updates */
+    {"fog at 25 m, as now", 2000, ALL, 0}, {"fog at 20 m", 1600, ALL, 0}, {"20 m, rare behind it", 1600, ALL, 1}, {"20 m, 10 nearest people", 1600, 10, 0}};
 
 static struct { uint32_t game, fog_end, fog_start, goal, health, controller, asleep, slides, persistent, rendered, seconds, region, zone_end; } at;
 static uint32_t asleep, slides, persistent;  /* their bits */
@@ -112,6 +112,7 @@ void survey_set(int which)
     MEM32(rules + at.fog_end) = (uint32_t)setting[which].fog;                  /* whole numbers */
     MEM32(rules + at.fog_start) = (uint32_t)(setting[which].fog * 0.15f);
     call_script(rules, "SetZoneFogPlanes");
+    far_ticks_fog = setting[which].rare;
     for (uint32_t i = 0; i < slept_count; ++i)              /* wake them, if they are still there */
         for (uint32_t k = 0, n = actors(); k < n; ++k) {
             if (actor(k) != slept[i]) continue;
