@@ -571,6 +571,11 @@ static void write_pixel(const target *g, int x, int y, float c[4])
     ++count.pixels;
 }
 
+/* The depth of the level's own solid surfaces alone: what a test ahead of drawing could use as cover. */
+#define COVER_ROW 1024
+static float cover[COVER_ROW * 1024];
+static int covering;
+static void cover_clear(void) { for (uint32_t i = 0; i < COVER_ROW * 1024; ++i) cover[i] = 1; }
 static void pixel(const target *g, int x, int y, const float *f, const float *dx, const float *dy, float w)
 {
     const d3d_state *s = g->s;
@@ -637,6 +642,10 @@ static void pixel(const target *g, int x, int y, const float *f, const float *dx
             shown = ok && pass;
         }
         uint32_t depth = shown && r[RS_ZENABLE] && r[RS_ZWRITE] ? new_z : old_z;
+        if (covering && r[RS_ZENABLE] && r[RS_ZWRITE] && x < COVER_ROW && y < 1024) {
+            const float z = (float)(new_z / (wide ? 16777215. : 65535.));
+            if (z < cover[y * COVER_ROW + x]) cover[y * COVER_ROW + x] = z;
+        }
         if (wide) { stored = depth << 8 | next; memcpy(p, &stored, 4); }
         else { uint16_t q = (uint16_t)depth; memcpy(p, &q, 2); }
         if (!shown) return;
@@ -756,6 +765,64 @@ static int open_target(target *g, const d3d_state *s)
     return 1;
 }
 
+/* ---- what is drawn for nothing: draws whose rectangle on the screen lies wholly behind the depth buffer once the scene is done. All that was drawn
+ * counts as cover, so this is the most that a test ahead of drawing could save. A draw's own pixels are never nearer than its nearest corner, and so do not hide it. */
+static struct { int left, top, right, bottom, near; float z; uint32_t triangles, own_place; const uint8_t *depth; } spans[4096];
+static uint32_t span_count;
+static target last_target;                  /* of the last draw */
+static void span_note(const target *g, const d3d_state *s, const d3d_draw *d, const prepared *p, uint32_t corners)
+{
+    if (!g->depth || !s->render[RS_ZENABLE] || s->layout.transformed || span_count == 4096) return;
+    float left = 1e9f, right = -1e9f, top = 1e9f, bottom = -1e9f, z = 1e9f;
+    int near = 0;
+    for (uint32_t i = 0; i < corners; ++i) {
+        uint32_t index = d->first + i;
+        if (d->index) index = d->index_size == 4 ? ((const uint32_t *)d->index)[index] : ((const uint16_t *)d->index)[index];
+        vertex v;
+        make_vertex(&v, s, d, p, index);
+        const float *f = v.position;
+        if (f[3] < 1e-5f || f[2] < 0) { near = 1; continue; }
+        const float x = (float)s->viewport.x + (f[0] / f[3] + 1) / 2 * (float)s->viewport.width, y = (float)s->viewport.y + (1 - f[1] / f[3]) / 2 * (float)s->viewport.height;
+        left = fminf(left, x); right = fmaxf(right, x); top = fminf(top, y); bottom = fmaxf(bottom, y);
+        z = fminf(z, s->viewport.near + f[2] / f[3] * (s->viewport.far - s->viewport.near));
+    }
+    uint32_t moved = 0;
+    for (int i = 0; i < 16; ++i) moved |= fabsf(s->world[i] - (i % 5 ? 0.f : 1.f)) > 1e-4f;
+#define WITHIN(v, low, high) ((v) < (float)(low) ? (low) : (v) > (float)(high) ? (high) : (int)(v))
+    spans[span_count].left = WITHIN(floorf(left), g->left, g->right); spans[span_count].right = WITHIN(ceilf(right), g->left - 1, g->right - 1);
+    spans[span_count].top = WITHIN(floorf(top), g->top, g->bottom); spans[span_count].bottom = WITHIN(ceilf(bottom), g->top - 1, g->bottom - 1);
+    spans[span_count].near = near; spans[span_count].z = z; spans[span_count].triangles = d->count; spans[span_count].own_place = moved; spans[span_count++].depth = g->depth;
+}
+static void spans_judge(const target *g)
+{
+    static const char *const names[2] = {"in the level's place", "with a place of its own"};
+    uint32_t by_level[2][2] = {{0}};
+    uint32_t n[2][4][2] = {{{0}}};                  /* kind, answer, draws and triangles */
+    if (!g->depth) return;
+    uint32_t left_over = 0;
+    for (uint32_t i = 0; i < span_count; ++i) {
+        if (spans[i].depth != g->depth) { spans[left_over++] = spans[i]; continue; }
+        int answer = spans[i].near ? 1 : spans[i].left > spans[i].right || spans[i].top > spans[i].bottom ? 2 : 3;      /* 0 shown, 1 reaches the eye, 2 outside, 3 hidden */
+        for (int y = spans[i].top; answer == 3 && y <= spans[i].bottom; ++y) for (int x = spans[i].left; x <= spans[i].right; ++x) {
+            uint32_t v = 0;
+            const uint32_t wide = g->depth_format != F_D16;
+            memcpy(&v, g->depth + (uint32_t)y * g->depth_row + (uint32_t)x * (wide ? 4 : 2), wide ? 4 : 2);
+            const double held = wide ? (v >> 8) / 16777215. : v / 65535.;
+            if (held >= spans[i].z - 1e-6) { answer = 0; break; }
+        }
+        int behind = answer == 3;
+        for (int y = spans[i].top; behind && y <= spans[i].bottom; ++y) for (int x = spans[i].left; x <= spans[i].right; ++x)
+            if (cover[y * COVER_ROW + x] >= spans[i].z - 1e-6f) { behind = 0; break; }
+        by_level[spans[i].own_place][0] += (uint32_t)behind; by_level[spans[i].own_place][1] += behind ? spans[i].triangles : 0;
+        ++n[spans[i].own_place][answer][0]; n[spans[i].own_place][answer][1] += spans[i].triangles;
+    }
+    for (int k = 0; k < 2 && span_count > left_over; ++k)
+        fprintf(stderr, "HIDDEN %s, %s: shown %u draws %u triangles, reaching the eye %u %u, outside the view %u %u, wholly hidden %u %u, by the level alone %u %u\n", shot_name, names[k], (unsigned)n[k][0][0], (unsigned)n[k][0][1],
+                (unsigned)n[k][1][0], (unsigned)n[k][1][1], (unsigned)n[k][2][0], (unsigned)n[k][2][1], (unsigned)n[k][3][0], (unsigned)n[k][3][1], (unsigned)by_level[k][0], (unsigned)by_level[k][1]);
+    span_count = left_over;
+    cover_clear();
+}
+
 void gpu_draw(const d3d_state *s, const d3d_draw *d)
 {
     ++count.draws;
@@ -772,6 +839,9 @@ void gpu_draw(const d3d_state *s, const d3d_draw *d)
     concatenate(p.world_view, s->world, s->view);
     concatenate(p.view_projection, p.world_view, s->projection);
     uint32_t corners = d->primitive == 4 ? 3 * d->count : d->count + 2;
+    span_note(&g, s, d, &p, corners);
+    last_target = g;
+    covering = span_count && !spans[span_count - 1].own_place && !s->render[RS_ALPHATEST] && !s->render[RS_ALPHABLEND] && !s->layout.transformed;
     uint32_t held[64], next = 0;                                             /* vertices made last, by index */
     static vertex made[64];
     memset(held, 0xFF, sizeof held);
@@ -799,6 +869,7 @@ void gpu_clear(const d3d_state *s, uint32_t rect_count, const int32_t *rects, ui
     if (wanted != 2) return;
     target g;
     if (!open_target(&g, s)) return;
+    if (flags & 2) spans_judge(&g);
     const int32_t all[4] = {g.left, g.top, g.right, g.bottom};
     for (uint32_t n = 0; n < (rect_count ? rect_count : 1); ++n) {
         const int32_t *r = rect_count ? rects + 4 * n : all;
@@ -851,6 +922,8 @@ void gpu_present(const d3d_surface *back)
                 (unsigned)((host_ticks_us() - began) / 1000));
         fprintf(stderr, "SHOT memory: textures %u KB, targets %u KB, buffers %u KB, at most %u KB together\n", (unsigned)(d3d_texture_bytes >> 10),
                 (unsigned)(d3d_target_bytes >> 10), (unsigned)(d3d_buffer_bytes >> 10), (unsigned)(d3d_most_bytes >> 10));
+        spans_judge(&last_target);
+        span_count = 0;
         ++((d3d_surface *)(uintptr_t)back)->texture->version;
         write_picture(back);
         forget_textures();
@@ -859,6 +932,6 @@ void gpu_present(const d3d_surface *back)
         kind_count = 0;
         memset(kinds, 0, sizeof kinds);
         wanted = 0;
-    } else if (wanted == 1) { wanted = 2; began = host_ticks_us(); }
+    } else if (wanted == 1) { wanted = 2; began = host_ticks_us(); cover_clear(); }
     memset(&count, 0, sizeof count);
 }

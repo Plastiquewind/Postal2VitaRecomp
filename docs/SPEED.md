@@ -1023,3 +1023,18 @@ game ended itself, as it does without the thread; after a failure in the last pi
   freed between frames, so it must have stayed in the lists of `FCollisionHash` when it was deleted: leaving, an actor looks into the cells of its present size and place. This is a conclusion from the
   code; it could not be made to happen again. `stale_links.c` takes deleted actors out of the lists before they are freed and writes a line `STALE` with the kind of actor. No such line has come up yet.
 - **Half letters in the weapon strip**: `clipped_text.c`. The engine compares the height of a letter in its font with the box, not the height on the screen. Seen on the PC test too.
+
+## Two larger steps looked into and not taken (30 December)
+
+**Drawing at the same time as the next update.** `python tools/touch_record.py --scene` records on the PC which words of memory the drawing of the camera's view reads or writes and the next update then
+writes or reads. In `EastMall`, 7 pictures of a fight: some 360 pairs of functions outside the objects of the level, about 4,000 words a picture, and fields of the objects themselves (flags in 114 classes, places, rooms,
+boxes of particles). Among them are the engine's allocator, lists that both sides fill, and scripts that run while drawing. That is not a handful of things to copy, so the view is not drawn beside the update.
+`suburbs-3` was recorded too, but did not get to the end within 28 minutes. The recorder does not see copies of structures that clang makes without memcpy.
+
+**Objects behind walls.** The PC test's step `shot` now says how many draws lie wholly behind what else is in the picture (lines `HIDDEN`, `vita/tests/soft3d.c`). With the level's own solid surfaces as cover alone, in three views of a fight
+each: 66 % of the draws with a place of their own in `suburbs-3`, 51 % in `parade`, 32 % in `EastMall`, 10 % in `Police`.
+
+So the walls that `scene_walk.c` finds and a coarse ground were drawn into a picture of 160 x 90 distances ahead of the objects, and an object whose box lay behind it was passed over. Pictures of the paused game with and without
+it were the same in 11 views of the four levels, but for the moving water in two of `EastMall`. On the Vita (run 166, `suburbs-3`, both ways in turns in one fight, 9 rounds of 60 frames each): 62.2 ms a frame instead of 54.8, slower in all 9.
+The cover took 7.6 ms, for some 390 walls and the ground, and passing over 24 of 58 objects saved nothing that could be measured. So the cover on another core would not have helped either, and it was taken out again.
+In that view the hidden objects are mostly small meshes that never move. Whether it would pay where many people stand behind a wall was not measured.
