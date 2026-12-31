@@ -1225,3 +1225,41 @@ nothing where there is no fog. In a fight single rounds still took up to 44 ms w
 `FAR_TICKS_CHECK` in `suburbs-3`, `EastMall`, `parade` and `Industry` on the PC, with the fog still at 25 m: nobody lost time by the rule. In `EastMall` one head misses 0.18 s at the start of the level, with the rule and without it.
 Not measured: the speed in other levels and indoors, and what a person behind the fog does when shot at from afar.
 A saved game keeps the fog it was saved with until the next level.
+
+## Sixteen levels (runs 202 to 215, 31 December)
+
+`do tour 1` in a measuring build puts the player at 12 places of a level, far apart and away from its exits, and measures two views at each, 35 frames after 25 to settle. Then the player shoots the pistol at the slowest one
+(`do tour 3`, 8 times 100 frames; the player is not hurt). Milliseconds a frame; 16.7 is the screen's limit. The last column is after the three changes below: mean of the tour / slowest view / fight. Empty: not measured again.
+The tours are not turns of old and new in one scene, and people walk about, so differences of a few milliseconds in them mean nothing.
+
+| level | tour, mean | slowest view | fight there | after |
+|---|---|---|---|---|
+| `suburbs-3` | 24.3 | 28.9 | 39 to 42 | 24.3 / 29.1 / 39 to 42 |
+| `suburbs-1` | 21.9 | 32.3 | 44 to 48 | 22.4 / 31.7 / 41 to 47 |
+| `suburbs-2` | 20.9 | 25.8 | 33 to 35 |  |
+| `suburbs-4` | 25.9 | 38.0 | 33 to 34 |  |
+| `Greenbelt1` | 21.5 | 58.3 | 64 to 77 | 20.3 / 29.1 / 40 to 43 |
+| `Greenbelt2` | 18.4 | 32.8 | 20 to 23 |  |
+| `EastMall` | 21.2 | 41.8 | 54 to 56 | 21.9 / 43.6 / 51 to 53 |
+| `Hospital` | 22.2 | 42.8 | 49 to 50 | 21.5 / 28.0 / 35 to 41 |
+| `Industry` | 17.0 | 18.5 | 24 to 29 |  |
+| `parade` | 17.3 | 30.6 | 17 to 18 |  |
+| `police` | 17.5 | 22.4 | 24 to 25 |  |
+| `library1` | 21.3 | 30.5 | 29 to 30 |  |
+| `Church` | 17.0 | 20.7 | 25 to 26 |  |
+| `Highlands` | 18.1 | 31.6 | 24 to 28 |  |
+| `Junkyard` | 16.9 | 19.2 | 28 to 39 | 17.1 / 21.8 / 26 to 31 |
+| `parcelcenter` | 17.5 | 32.5 | 23 to 24 |  |
+
+**Smoke, and a smaller picture.** In `Greenbelt1` (-6925 -1724 -1797, looking at 32768) thick green smoke covers the screen several times, and the frame waits 32 of its 56 ms for the graphics chip. When a frame takes more than 28 ms and
+3.5 of them were spent waiting for the chip, three times in a row, the picture is now drawn an eighth smaller each way, down to 5/8, into a texture of its own that is stretched over the screen (`choose_size` in `gxm.c`). It grows again after 90 calm frames; if
+that was too early, the next try waits twice as long. In turns (run 206): full size 57 ms, 6/8 43, 5/8 31, chosen by itself 32. At 5/8 the picture is a little softer, the icons too. In other slow places the chip is hardly behind and the size stays whole.
+
+**Water in puddles and drains.** `Hospital` and `EastMall` had views where the second core was busy 31 ms with only 100 draws. One texture of 256 by 256 took 22 of them. The game computes such a texture anew in every frame, one byte a pixel with a palette, and the
+renderer loads it again: the lock read the old picture back out of the chip's memory, the translated code looked up one pixel at a time, and the unlock put the pixels in the chip's order. `fast_palette.c` writes them straight into place, and the renderer's own loading no longer
+reads old pictures back. The second core needs 14.3 ms now (runs 209 and 210, same place). On the PC the colours equal the original's in both levels; on the Vita what lies in the chip's memory was read back and compared, 12 textures, no pixel wrong.
+
+**Specks.** A shop in `EastMall` (6506 132 -5432, looking at 0) has 220 films on its shelves, each an object that can move and costs 0.1 ms, though a wall hides many. While frames take longer than 34 ms, loose things less than some pixels across are left out; the limit goes up step by
+step to at most 20 and down again when frames take less than 22 (`speck` in `scene_walk.c`). Things that hang on something that can move, like heads and weapons, stay. In turns (run 214): 61 ms without, 57.6 with 10 pixels, 43.9 with 16; the pictures looked the same.
+The slowest place of `EastMall` is still this shop, with 43.6 ms in the last tour. `Hospital` was measured again before this change was there, the other five with all three.
+In other places something small on the floor or a shelf may vanish some 10 m away while the frame rate is low.
