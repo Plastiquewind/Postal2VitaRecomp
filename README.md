@@ -9,8 +9,8 @@ Players bring their own copy of the game; none of its files, and nothing transla
 
 ## What to expect
 
-- About 30 frames a second in quiet places. In the fights that were measured a frame took 37 to 47 ms, which is 21 to 27 frames a second, and there are stutters.
-- A short view: the fog begins at 3 m and ends at 20 m. Performance in the options moves it further away, at the cost of speed.
+- About 30 frames a second in quiet places. In the fights that were measured, in four levels, a frame took 27 to 45 ms on average, which is 22 to 37 frames a second, with stutters of up to 0.1 s.
+- A short view: the fog ends 20 to 40 m away, nearer when the picture gets slow. Performance in the options can set it further away, at the cost of speed.
 - Loading takes long, about a minute to the menu, up to two and a half for the first level, half a minute to a minute between levels.
 - No movies, no multiplayer, no Steam: the Workshop, achievements and Paradise Lost are left out. What one of them opens in the game, the choice of holidays, can still be earned.
 - Known glitches: some objects dissolve or appear at the end of the fog; the fog can look wrong through some windows.
