@@ -814,6 +814,11 @@ static SceGxmBlendFactor factor(uint32_t f, int opaque_target, int alpha)
     default: return SCE_GXM_BLEND_FACTOR_ONE;
     }
 }
+int gpu_no_fade;                            /* a test */
+#ifdef PHASES
+int gpu_tell_draws;                         /* 2: at the next picture, 1: in this one; the command `draws` */
+static int told_draws;
+#endif
 /* Bits of `blend`: 0-3 color mask, 4 blending, 5-8 source, 9-12 destination, 13-15 operation, 16 the target has no alpha. Zero with
  * all four mask bits set means the pixel goes in as it is, which lets the chip skip what lies behind. */
 static uint32_t blend_of(const d3d_state *s)
@@ -1135,17 +1140,39 @@ static uint64_t draw_began;
 #define STEP_DONE(n) ((void)0)
 #endif
 
+/* A mesh is left out once all of it lies behind the end of the fog, and one that comes in would stand up suddenly against the sky, which has other colors than the fog. So where
+ * the fog ends its pixels dissolve in a fine pattern (shader_fragment_text). They are really left out: the game draws the sky after the level, and only where nothing stands
+ * in front, so blending would show what an earlier picture left there. Walls and terrain are not left out and stay whole: their vertices are in the world's own coordinates. Leaving
+ * out pixels costs time, so meshes near the eye keep the usual shader. Only with the general fog (fog_slides.c). */
+#define DISSOLVES_FROM 0.4f                 /* of the way to the fog's end */
+static int dissolves(const d3d_state *s)
+{
+    const uint32_t *r = s->render, table = r[RS_FOGTABLE] & 3;
+    float start, end;
+    if (!r[RS_FOG] || table == 1 || table == 2 || gpu_no_fade || !now.plain || !r[RS_ZENABLE] || (!s->world[12] && !s->world[13] && !s->world[14])) return 0;
+    if (r[RS_ALPHABLEND] && !(r[RS_SRCBLEND] == 5 && r[RS_DESTBLEND] == 6) && !(r[RS_SRCBLEND] == 2 && r[RS_DESTBLEND] == 1)) return 0;
+    memcpy(&start, &r[RS_FOGSTART], 4); memcpy(&end, &r[RS_FOGEND], 4);
+    if (end < 1599 || end > 3201 || start - .15f * end > 2 || start - .15f * end < -2) return 0;
+    const float *w = s->world, *v = s->view;
+    float away = 0;
+    for (int i = 0; i < 3; ++i) { const float d = w[12] * v[i] + w[13] * v[4 + i] + w[14] * v[8 + i] + v[12 + i]; away += d * d; }
+    return away > DISSOLVES_FROM * DISSOLVES_FROM * end * end;
+}
+
 /* The shaders for the state now. Those for the last state are kept, and all pairs of keys seen so far. */
-static struct { uint32_t version; int valid; vertex_key vk; fragment_key fk; shader *vs, *fs; } wanted;
+static struct { uint32_t version; int valid, dissolves; vertex_key vk; fragment_key fk; shader *vs, *fs; } wanted;
 static void find_shaders(const d3d_state *s)
 {
     static struct { uint32_t hash; vertex_key vk; fragment_key fk; shader *vs, *fs; } pairs[512];
     static uint32_t pair_count;
     static char text[SHADER_TEXT];
-    if (wanted.valid && wanted.version == s->version.shaders) return;
+    const int away = dissolves(s);
+    if (wanted.valid && wanted.version == s->version.shaders && wanted.dissolves == away) return;
+    wanted.dissolves = away;
     wanted.version = s->version.shaders;
     wanted.valid = 1;
     shader_keys(&wanted.vk, &wanted.fk, s);
+    if (away && wanted.fk.fog == 1) wanted.fk.fog = SHADER_DISSOLVES;
     uint32_t hash = (quick_hash(&wanted.vk, sizeof wanted.vk) * 31 + quick_hash(&wanted.fk, sizeof wanted.fk)) | 1, at = hash >> 1 & 511;
     for (; pairs[at].hash; at = (at + 1) & 511)
         if (pairs[at].hash == hash && !memcmp(&pairs[at].vk, &wanted.vk, sizeof wanted.vk) && !memcmp(&pairs[at].fk, &wanted.fk, sizeof wanted.fk)) {
@@ -1260,6 +1287,15 @@ static void gpu_draw_untimed(const d3d_state *s, const d3d_draw *d)
     /* programs */
     static fragment_link fl;
     static SceGxmFragmentProgram *fragment;
+#ifdef PHASES
+    if (gpu_tell_draws == 1) {
+        const uint32_t *r = s->render;
+        float end; memcpy(&end, &r[RS_FOGEND], 4);
+        host_log("DRAW %d: fog %d end %.0f color %06X, blend %u %u %u, z %u writes %u, mask %u, near %.2f far %.2f, stages %u ops %u %u, texture %ux%u, %u triangles, world %.0f %.0f %.0f\n", told_draws++, fk->fog, (double)end, (unsigned)r[RS_FOGCOLOR] & 0xFFFFFF,
+                 (unsigned)r[RS_ALPHABLEND], (unsigned)r[RS_SRCBLEND], (unsigned)r[RS_DESTBLEND], (unsigned)r[RS_ZENABLE], (unsigned)r[RS_ZWRITE], (unsigned)r[RS_COLORWRITE], (double)s->viewport.near, (double)s->viewport.far,
+                 fk->stages, fk->stage[0].color, fk->stage[1].color, s->texture[0] ? (unsigned)s->texture[0]->width : 0, s->texture[0] ? (unsigned)s->texture[0]->height : 0, (unsigned)d->count, (double)s->world[12], (double)s->world[13], (double)s->world[14]);
+    }
+#endif
     const uint32_t blend = blend_of(s);
     if (!vertex) vertex = link_vertex(&vl);
     if (!fragment || fl.fragment != fs || fl.vertex != vs || fl.blend != blend) { fl = (fragment_link){fs, vs, blend}; fragment = link_fragment(&fl); }
@@ -1279,6 +1315,7 @@ static void gpu_draw_untimed(const d3d_state *s, const d3d_draw *d)
     {
         static vertex_key cvk; static fragment_key cfk; static float again[SHADER_UNIFORMS][4]; static vertex_link cvl;
         shader_keys(&cvk, &cfk, s);
+        if (wanted.dissolves && cfk.fog == 1) cfk.fog = SHADER_DISSOLVES;
         kept_right(0, !memcmp(&cvk, vk, sizeof cvk) && !memcmp(&cfk, fk, sizeof cfk));
         memset(&cvl, 0, sizeof cvl);
         cvl.vertex = vs; cvl.wide = d->index && d->index_size == 4;
@@ -1455,6 +1492,7 @@ static void gpu_present_untimed(const d3d_surface *surface)
         const shown data = {screen[back]};
         if (gpu_picture_wanted || frame == 60 || frame == 600) { scene_wait(scene - 1); save_picture(screen[back]); gpu_picture_wanted = 0; }
 #ifdef PHASES
+        if (gpu_tell_draws) { --gpu_tell_draws; told_draws = 0; }
         if (gpu_burst) burst(screen[(back + 1) % SCREENS]);      /* the oldest one, long finished: waiting for the chip here would hide what comes from its being late */
 #endif
         CHECK(sceGxmPadHeartbeat(&screen_surface[back], screen_sync[back]));

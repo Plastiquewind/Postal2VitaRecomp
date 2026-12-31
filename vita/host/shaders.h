@@ -7,6 +7,7 @@
 #include "d3d8.h"
 
 #define SHADER_LIGHTS 8
+#define SHADER_DISSOLVES 4                  /* fog of a fragment_key: the vertex' alpha, and the pixels where it ends are left out (gxm.c) */
 #define SHADER_TEXT 12000
 #define SHADER_UNIFORMS 128                 /* most, in vectors of four */
 
@@ -22,7 +23,7 @@ typedef struct {
 } vertex_key;
 
 typedef struct {
-    uint8_t stages, fog, specular, alpha_function;              /* alpha_function: 0 when there is no test */
+    uint8_t stages, fog, specular, alpha_function;              /* alpha_function: 0 when there is no test; fog: as above, the last two as 2 and 3 */
     struct { uint8_t texture, projected, color, color0, color1, color2, alpha, alpha0, alpha1, alpha2, temporary; } stage[D3D_STAGES];
                                             /* texture: 0 none, 1 flat, 2 cube */
 } fragment_key;

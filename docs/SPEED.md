@@ -1317,4 +1317,19 @@ No single distance fits both. Now the end moves out by 2 m a second while frames
 Performance menu, which begins at 40 m, stays. Zones with a fog of their own and the sniper's rifle are left alone. On the PC it is off, so that pictures of two runs can be compared.
 
 Run 227: at the start of `suburbs-1` 40 m at 29.5 ms when quiet, 28 to 33 m at 29 to 30 ms in a fight, 38 m again 15 s later. In the street of `suburbs-3` 21 to 37 m when quiet and 20 m in the fight, which took 36 to 45 ms.
-Things still stand up suddenly where the fog ends, only farther away when there is time for it.
+Things still stood up suddenly where the fog ends, only farther away when there was time for it; the next section is about that.
+
+## Things dissolve where the fog ends, and the fog holds still in rooms (runs 230 to 236, 31 December)
+
+A mesh is left out once all of it lies behind the end of the fog. One that comes in has the fog's color, but the sky behind it has others, so it still stood out. Now the pixels of meshes dissolve in a fine
+pattern over the last 30 % of the fog (`dissolves` in `gxm.c`, `SHADER_DISSOLVES` in `shaders.c`, 140 more ready-made shaders).
+
+The first way, blending with what is behind, was wrong: the log of one picture's draws (command `draws`) shows that the game draws the sky after the level, and only where nothing stands in front. What shone
+through was black or left from an earlier picture. Pixels that are left out write no depth, so the sky fills them. Walls and terrain are never left out by distance and stay whole.
+
+Its time, in turns of new and old within one scene with the fog at 20 m (`do trial 28`, three rounds of 60 frames each way a place): 23.0 and 23.0 ms at the start of `suburbs-1`, 26.6 and 26.9, 24.1 and 24.3 at two places in `suburbs-3`.
+No difference beyond what the rounds vary. A pistol fight in the street of `suburbs-3` took 36.9 to 41.1 ms (8 times 100 frames, run 236).
+
+In rooms the sliding end was wrong too: they are drawn quickly, so the view out of a window ran away to 40 m. Now five lines go up from the player, one straight and four slanting, one each frame. When at least four meet a wall or a
+mesh, the end does not move out; it may still come back. In two rooms of `EastMall` all five met something and the end stayed at 20 m; at four places outside none or one did. The mall's hall with its
+skylights has two and counts as outside. Not looked at: a room with a window to the street, and every other level.

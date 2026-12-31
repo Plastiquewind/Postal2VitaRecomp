@@ -332,6 +332,7 @@ int shader_fragment_text(char *out, const fragment_key *k)
         add(&t, "    FROM(%s, vTex%u, TEXCOORD%u),\n", vectors[(k->stage[i].texture == 2 || k->stage[i].projected) + (with == i + 1)], (unsigned)i, (unsigned)i);
         add(&t, "    SAMPLER(%s, s%u, TEXUNIT%u),\n", k->stage[i].texture == 2 ? "samplerCUBE" : "sampler2D", (unsigned)i, (unsigned)i);
     }
+    if (k->fog == SHADER_DISSOLVES) add(&t, "    FROM(float4, place, WPOS),\n");
     add(&t, "    UNIFORMS(f, 2),\n    OUT(half4, oColor, COLOR))\n{\n");
     add(&t, "    half4 diffuse = saturate(vColor0);\n    half4 second = saturate(vColor1);\n    half4 current = diffuse;\n"
             "    half4 temporary = half4(0.0f, 0.0f, 0.0f, 0.0f);\n");
@@ -366,7 +367,9 @@ int shader_fragment_text(char *out, const fragment_key *k)
     }
     if (k->specular) add(&t, "    current = half4(saturate(current.x + second.x), saturate(current.y + second.y), saturate(current.z + second.z), current.w);\n");
     if (k->fog) {
-        add(&t, "    half clear = %s;\n", k->fog == 1 ? "saturate(vFog)" : k->fog == 2 ? "exp(-vFog)" : "exp(-vFog * vFog)");
+        add(&t, "    half clear = %s;\n", k->fog == 1 || k->fog == SHADER_DISSOLVES ? "saturate(vFog)" : k->fog == 2 ? "exp(-vFog)" : "exp(-vFog * vFog)");
+        /* The pattern is even in small and has no rows (interleaved gradient noise). Over the last 30 % of the fog. */
+        if (k->fog == SHADER_DISSOLVES) add(&t, "    float grain = frac(52.9829189f * frac(dot(floor(place.xy), float2(0.06711056f, 0.00583715f))));\n    if (clear <= 0.3f * grain) discard;\n");
         add(&t, "    half3 foggy = current.xyz * clear + f[1].xyz * (1.0f - clear);\n    current = half4(foggy.x, foggy.y, foggy.z, current.w);\n");
     }
     add(&t, "    oColor = current;\n}\n");

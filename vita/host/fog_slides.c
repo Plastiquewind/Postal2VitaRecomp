@@ -2,6 +2,8 @@
  * 30 m 47 to 53, yet at an open place, where rocks and trees then stand up suddenly against the sky, 30 m costs 2 ms. So the end of the fog moves out slowly
  * while frames are quick and comes back when they are late.
  *
+ * Under a roof it does not move out: rooms are drawn quickly, and the view out of a window would run away to 40 m. It stays as it was at the door.
+ *
  * Only while the game's setting is the nearest distance (GeneralFogEnd 1600, tools/boot.py): the Performance menu begins at 40 m, and who chooses there gets that.
  * Only zones with the general fog: their start is 15 % of their end. A sniper's rifle gives the zones another fog, which does not fit, and is left alone until the game
  * puts the general one back. A saved game may hold any distance in between. */
@@ -17,6 +19,12 @@
 #define BACK_SPEED 480.0f
 #define QUICK 28500.0f                      /* us a frame: below it the fog moves out, above LATE back */
 #define LATE 32500.0f
+#define LINE_CHECK 0x984026B0u              /* ULevel::SingleLineCheck(result, source, end, start, flags, extent) */
+#define WALL_FLAGS 0x304u                   /* the level's walls; the sky does not count */
+#define MESH_FLAGS 0x280u                   /* fixed meshes */
+#define ROOF 1600.0f                        /* looked for as far above the player */
+#define LINES 5u
+#define INDOORS 4                           /* so many of them meet something */
 #define ACTORS 0x2Cu                        /* ULevel: list, count */
 #define ZONES 128u
 
@@ -50,10 +58,30 @@ static int is_zone(uint32_t object)
     return 0;
 }
 
-void fog_slide(uint32_t level);
-void fog_slide(uint32_t level)              /* before each update of the level with the player */
+static int blocked(uint32_t level, float *ends, uint32_t flags)
 {
-    static uint32_t loads, in_level, told;
+    static uint32_t result[16] __attribute__((aligned(16)));
+    const uint32_t a[8] = {ADDRESS(result), 0, ADDRESS(ends), ADDRESS(ends + 3), flags};
+    memset(result, 0, sizeof result);
+    g_ecx = level;
+    return !guest_call(LINE_CHECK, 8, a, 1);
+}
+/* One line up and four slanting ones, since a hall can have openings above, and outside a wall or a tree may stand near. One of them each frame. */
+static int under_roof(uint32_t level, const float *place, uint32_t frame)
+{
+    static const float slant[LINES][2] = {{0, 0}, {1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+    static uint8_t met[LINES];
+    const uint32_t n = frame % LINES;
+    float ends[6] = {place[0] + ROOF * slant[n][0], place[1] + ROOF * slant[n][1], place[2] + ROOF, place[0], place[1], place[2]};
+    met[n] = blocked(level, ends, WALL_FLAGS) || blocked(level, ends, MESH_FLAGS);
+    return met[0] + met[1] + met[2] + met[3] + met[4];
+}
+
+void fog_slide(uint32_t level, const float *place);
+void fog_slide(uint32_t level, const float *place)              /* before each update of the level with the player */
+{
+    static uint32_t loads, in_level, told, frame;
+    static int roof;
     static uint64_t before;
     static float mean, end;
     const uint64_t now = host_ticks_us();
@@ -73,7 +101,8 @@ void fog_slide(uint32_t level)              /* before each update of the level w
     mean += (us - mean) * .05f;
     const uint32_t rules = count ? MEM32(MEM32(list) + at.game) : 0;
     if (!rules || MEM32(rules + at.general) != (uint32_t)NEAREST) return;
-    if (mean < QUICK) end += OUT_SPEED * us * 1e-6f;
+    roof = place ? under_roof(level, place, frame++) : 0;
+    if (mean < QUICK && roof < INDOORS) end += OUT_SPEED * us * 1e-6f;
     else if (mean > LATE) end -= BACK_SPEED * us * 1e-6f;
     if (end > FARTHEST) end = FARTHEST;
     if (end < NEAREST) end = NEAREST;
@@ -84,6 +113,6 @@ void fog_slide(uint32_t level)              /* before each update of the level w
         MEMF(zone[i] + at.start) = end * START;
     }
 #ifdef PHASES
-    if (++told % 300 == 0) host_log("FOG ends at %.0f in %u zones, mean frame %.0f us\n", (double)end, (unsigned)zones, (double)mean);
+    if (++told % 300 == 0) host_log("FOG ends at %.0f in %u zones, mean frame %.0f us, %d lines up meet something\n", (double)end, (unsigned)zones, (double)mean, roof);
 #endif
 }

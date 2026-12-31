@@ -68,6 +68,7 @@ def collect(maps, jobs, seconds, shift):
 
 
 KEYS, READY, THERE = d.ROOT / "build/shaders", d.ROOT / "build/ready", "ux0:data/postal2/shaders/"
+DISSOLVES = 4                                   # SHADER_DISSOLVES in shaders.h: a level never has it, the renderer chooses it
 LIGHTS, MOST = slice(15, 23), 8                 # in vertex_key; the lister checks the place
 
 
@@ -83,6 +84,7 @@ def chosen(seen_only):
     rows = [b"\2" + bytes([i]) for i in range(4)] + [b"\1" + k for k in pixel] + [b"\0" + k for k in vertex]
     if not seen_only:
         fogs, tests = {k[1] for k in pixel}, {k[3] for k in pixel}          # a level may be without fog, a material have a test for transparency
+        fogs |= {DISSOLVES} if 1 in fogs else set()
         rows += [b"\1" + bytes([k[0], fog, k[2], test]) + k[4:] for k in pixel for fog in sorted(fogs) for test in sorted(tests)]
         fogs = {k[3] for k in vertex}
         rows += [b"\0" + k[:3] + bytes([fog]) + k[4:] for k in vertex for fog in sorted(fogs)]

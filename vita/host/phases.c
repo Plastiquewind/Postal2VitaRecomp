@@ -175,7 +175,7 @@ void phases_give(const char *class)
 
 void mesh_checks_measure(uint32_t level);     /* mesh_checks.c */
 #ifdef PHASES
-extern int sound_range_last, scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before, mesh_checks_as_before, rooms_as_before, specks_as_before, glows_as_before, tail_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
+extern int sound_range_last, scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before, mesh_checks_as_before, rooms_as_before, specks_as_before, glows_as_before, tail_as_before, gpu_no_fade;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int hud_tree_next;
 static int on_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
@@ -209,6 +209,7 @@ void phases_command(const char *command)
     if (!strncmp(command, "burst ", 6)) { extern int gpu_burst; gpu_burst = 1; return; }      /* gxm.c */
     if (!strncmp(command, "keep ", 5)) {     /* one way of a trial for good: "keep tail 1" is as before */
         const int on = command[strlen(command) - 1] == '1';
+        if (strstr(command, "fade")) gpu_no_fade = on;
         if (strstr(command, "fog")) { extern int fog_slides; fog_slides = !on; }
         if (strstr(command, "time")) { extern int time_as_before; time_as_before = on; }
         if (strstr(command, "tail")) tail_as_before = on;
@@ -218,6 +219,7 @@ void phases_command(const char *command)
         host_log("KEEP %s\n", command);
         return;
     }
+    if (!strcmp(command, "draws")) { extern int gpu_tell_draws; gpu_tell_draws = 2; return; }                                 /* gxm.c */
     if (!strncmp(command, "size ", 5)) { extern int gpu_eighths_fixed; gpu_eighths_fixed = atoi(command + 5); return; }    /* gxm.c */
 #endif
     if (!strncmp(command, "tour ", 5)) {
@@ -694,7 +696,7 @@ static void trial_frame(void)
     const int ways = going == 1 ? 3 : 2;
     const uint64_t now = host_ticks_us();
     const int way = (int)(number / TURN % ways);
-    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = mesh_checks_as_before = rooms_as_before = sound_range_last = specks_as_before = glows_as_before = tail_as_before = 0; no_scene = going == 22 || going == 23;
+    if (trial != going) { going = trial; weapon_strip_own = scene_walk_original = drawn_objects_original = sound_rests = sound_asks_always = sound_updates_always = far_ticks_as_before = scripts_as_before = scene_objects_as_before = fights_as_before = later_off = scene_objects_alone = updates_as_before = shots_as_before = hud_as_before = trees_as_before = sound_update_as_before = hud_edges_as_before = mesh_checks_as_before = rooms_as_before = sound_range_last = specks_as_before = glows_as_before = tail_as_before = gpu_no_fade = 0; no_scene = going == 22 || going == 23;
 #ifdef WORLD_TEST
         world_on = going == 23;
 #endif
@@ -703,7 +705,7 @@ static void trial_frame(void)
     if (number % TURN > 1) { us[way] += now - before; ++counted[way]; }      /* not the first after a change */
     before = now;
     ++number;
-    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else if (going == 18) hud_edges_as_before = next; else if (going == 19) mesh_checks_as_before = next; else if (going == 20) rooms_as_before = next; else if (going == 21) sound_range_last = next; else if (going == 24) specks_as_before = glows_as_before = next; else if (going == 25) specks_as_before = next; else if (going == 26) glows_as_before = next; else if (going == 27) tail_as_before = next; else no_scene = !next; }
+    if (number % TURN == 0) { const int next = (int)(number / TURN % ways); if (going == 1) { weapon_strip_own = next == 1; calls_memory(next != 2); } else if (going == 2) scene_walk_original = next; else if (going == 3) drawn_objects_original = next; else if (going == 4) sound_rests = next; else if (going == 5) sound_asks_always = next; else if (going == 6) sound_updates_always = next; else if (going == 7) far_ticks_as_before = next; else if (going == 8) scripts_as_before = next; else if (going == 9) scene_objects_as_before = next; else if (going == 10) fights_as_before = next; else if (going == 11) later_off = next; else if (going == 12) scene_objects_alone = next; else if (going == 13) updates_as_before = next; else if (going == 14) shots_as_before = next; else if (going == 15) hud_as_before = next; else if (going == 16) trees_as_before = next; else if (going == 17) sound_update_as_before = next; else if (going == 18) hud_edges_as_before = next; else if (going == 19) mesh_checks_as_before = next; else if (going == 20) rooms_as_before = next; else if (going == 21) sound_range_last = next; else if (going == 24) specks_as_before = glows_as_before = next; else if (going == 25) specks_as_before = next; else if (going == 26) glows_as_before = next; else if (going == 27) tail_as_before = next; else if (going == 28) gpu_no_fade = next; else no_scene = !next; }
     if (number < (uint32_t)(ways * TURN * TURNS)) return;
     if (going == 4) host_log("TRIAL with sound %u us, without %u; %u frames each\n", (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);
     else if (going >= 2) host_log("TRIAL %d new %u us, as before %u; %u frames each\n", going, (unsigned)(us[0] / counted[0]), (unsigned)(us[1] / counted[1]), (unsigned)counted[0]);

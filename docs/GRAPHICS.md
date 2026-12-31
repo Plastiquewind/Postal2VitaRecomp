@@ -104,6 +104,8 @@ All Vitas have the same graphics chip, so what one compiles runs on every other.
    is made is kept in `made.bin`.
 4. `fetch` gets them and writes `build/ready/shaders.bin`, which `vita_build.py` puts into the package and `vita_remote.py update` into the installed app.
 
+The PC never asks for the pixel shaders whose pixels dissolve where the fog ends (`SHADER_DISSOLVES`, `docs/SPEED.md`), so `list` adds one for each that has fog, and `shader_check.py` does not compare them.
+
 A shader is found by the hash of its text. After a change of `shaders.c` run 2 to 4 again (only changed texts are compiled); after a change of the
 keys in `shaders.h` also 1. If a run's log has a line `graphics: shaders/...`, the list lacked that one: if it was compiled, its text is on the
 console; "was on the card" means an earlier run had compiled it (this line exists since run 38).
