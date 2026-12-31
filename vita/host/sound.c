@@ -1,8 +1,9 @@
 /* OpenAL as far as ALAudio.dll uses it, with a mixer. The game decides what plays, where and how loud; here come distance, direction and the
  * Doppler effect as OpenAL 1.1 describes them (AL_INVERSE_DISTANCE_CLAMPED), and the sum of all voices.
  *
- * The game's thread writes the sources' plain numbers without a lock. What changes which samples a voice reads takes the lock, and the
- * mixer holds that for one voice at a time. */
+ * The game's thread writes the sources' plain numbers without a lock. What changes which samples a voice reads takes the lock. The mixer holds
+ * it only to copy a voice and to write back how far it got: when it held it while it mixed, it took it again at once for the next voice, and the
+ * game waited up to 5 ms for the end of the whole mix, or longer when the system took the processor away. Streams are still mixed with the lock. */
 #include "shim.h"
 #include "sound.h"
 #include "objects.h"
@@ -38,6 +39,7 @@ typedef struct {
     uint32_t at, part;                      /* in the current one: the frame, and 1/65536 of it */
     float left, right;                      /* what the mixer used last */
     int fresh, used;
+    uint32_t changes;                       /* by the game, with the lock: then what the mixer made of a copy does not count */
 } source;
 
 static buffer buffers[BUFFERS + 1];         /* names start with 1 */
@@ -152,12 +154,12 @@ static void add(float *left, float *right, const int16_t *from, int channels, in
 #define LOOK (4 * SOUND_FRAMES + 2)         /* frames of a stream for one round, at four times its speed */
 static int16_t voice[SOUND_FRAMES * 2], ahead[LOOK * 2];
 
-static void mix_source(source *s, float *left, float *right)
+static void mix_source(source *s, const buffer *copies, float *left, float *right)     /* copies: of the buffers in its queue, or NULL */
 {
     float l = 0, r = 0, speed = 1, l_step = 0, r_step = 0;
     for (int out = 0, placed = 0; out < SOUND_FRAMES && s->state == PLAYING;) {
         if (s->done >= s->queued) { s->state = STOPPED; break; }
-        buffer *b = &buffers[s->queue[s->done]];
+        const buffer *b = copies ? &copies[s->done] : &buffers[s->queue[s->done]];
         if (__atomic_load_n(&b->waits, __ATOMIC_ACQUIRE)) break;
         const int whole_loop = s->looping && s->queued == 1 && !b->stream;
         if (s->at >= b->frames || !b->rate) {
@@ -202,6 +204,61 @@ static void mix_source(source *s, float *left, float *right)
     if (!s->fresh) { s->left = l; s->right = r; }
 }
 
+/* Samples that the game lets go while the mixer may read them are freed later, by the game's thread. All of this with the lock. */
+#define LEFT_OVER 64
+static struct { int16_t *samples; uint32_t round; } left_over[LEFT_OVER];
+static int left_overs;
+static uint32_t mix_round;                  /* odd while a copy is mixed */
+static void free_left_overs(void)
+{
+    int kept = 0;
+    for (int i = 0; i < left_overs; ++i)
+        if (left_over[i].round == mix_round) left_over[kept++] = left_over[i];
+        else sound_memory_free(left_over[i].samples);
+    left_overs = kept;
+}
+static void free_samples(int16_t *samples)
+{
+    free_left_overs();
+    if (!(mix_round & 1)) { sound_memory_free(samples); return; }
+    while (left_overs == LEFT_OVER) {       /* one voice cannot have so many go; if it does, wait for its end */
+        sound_unlock(&lock);
+        sound_wait(20);
+        sound_lock(&lock);
+        free_left_overs();
+    }
+    left_over[left_overs].samples = samples;
+    left_over[left_overs++].round = mix_round;
+}
+
+static int mix_one(source *s, float *left, float *right)
+{
+    buffer copies[QUEUE];
+    sound_lock(&lock);
+    if (s->state != PLAYING) { sound_unlock(&lock); return 0; }
+    source copy = *s;
+    int streams = 0;
+    for (int q = 0; q < copy.queued; ++q) {
+        const buffer *b = &buffers[copy.queue[q]];
+        copies[q] = *b;
+        copies[q].waits = __atomic_load_n(&b->waits, __ATOMIC_ACQUIRE);
+        streams |= b->stream != NULL;
+    }
+    if (streams) { mix_source(s, NULL, left, right); sound_unlock(&lock); return 1; }
+    ++mix_round;
+    sound_unlock(&lock);
+    mix_source(&copy, copies, left, right);
+    sound_lock(&lock);
+    ++mix_round;
+    if (s->changes == copy.changes) {
+        s->at = copy.at; s->part = copy.part;
+        s->left = copy.left; s->right = copy.right; s->fresh = copy.fresh;
+        s->done = copy.done; s->state = copy.state;
+    }
+    sound_unlock(&lock);
+    return 1;
+}
+
 int sound_rests;                            /* the trial in phases.c: neither mixed nor updated, everything stands still */
 void sound_mix(int16_t *out)
 {
@@ -213,10 +270,7 @@ void sound_mix(int16_t *out)
     memset(left, 0, sizeof left);
     memset(right, 0, sizeof right);
     for (int i = 1; i <= SOURCES; ++i) {
-        if (sources[i].state != PLAYING) continue;
-        sound_lock(&lock);
-        if (sources[i].state == PLAYING) { mix_source(&sources[i], left, right); ++voices; }
-        sound_unlock(&lock);
+        if (sources[i].state == PLAYING) voices += (uint32_t)mix_one(&sources[i], left, right);
     }
     /* Too loud together: the whole gets quieter at once, and louder again within a second. */
     float32x4_t most = vdupq_n_f32(0);
@@ -264,7 +318,7 @@ static int is_queued(uint32_t name)
 static void settle(const buffer *b) { while (__atomic_load_n(&b->waits, __ATOMIC_ACQUIRE)) sound_wait(500); }    /* before the lock is taken */
 static void empty(buffer *b)                /* with the lock */
 {
-    if (b->samples) { sound_memory_free(b->samples); bytes_now -= b->bytes; }
+    if (b->samples) { free_samples(b->samples); bytes_now -= b->bytes; }
     if (b->stream) music_drop(b->stream);
     b->samples = NULL;
     b->stream = NULL;
@@ -345,7 +399,15 @@ static int drop_oldest(void)
 void *sound_memory_dropping(uint32_t size)
 {
     void *p;
-    while (!(p = sound_memory(size))) if (!drop_oldest()) break;
+    while (!(p = sound_memory(size))) {
+        sound_lock(&lock);
+        const int before = left_overs;
+        free_left_overs();
+        const int left = left_overs;
+        sound_unlock(&lock);
+        if (left) sound_wait(100);          /* the mixer is about to let go of some */
+        else if (left == before && !drop_oldest()) break;
+    }
     return p;
 }
 
@@ -373,7 +435,7 @@ CDECL_(alDeleteBuffers)
         sound_lock(&lock);
         for (int s = 1; s <= SOURCES; ++s)
             for (int q = 0; q < sources[s].queued; ++q)
-                if (sources[s].queue[q] == name) { sources[s].state = STOPPED; sources[s].queued = sources[s].done = 0; }
+                if (sources[s].queue[q] == name) { sources[s].state = STOPPED; sources[s].queued = sources[s].done = 0; ++sources[s].changes; }
         empty(&buffers[name]);
         silent -= buffers[name].silent;
         buffers[name].used = buffers[name].silent = 0;
@@ -439,7 +501,7 @@ CDECL_(alGenSources)
     uint32_t *names = ARGP(uint32_t, 1), found = 0;
     for (uint32_t i = 1; i <= SOURCES && found < ARG(0); ++i) {
         if (sources[i].used) continue;
-        sources[i] = (source){.pitch = 1, .gain = 1, .reference = 1, .rolloff = 1, .state = INITIAL, .used = 1};
+        sources[i] = (source){.pitch = 1, .gain = 1, .reference = 1, .rolloff = 1, .state = INITIAL, .used = 1, .changes = sources[i].changes + 1};
         names[found++] = i;
     }
     if (found < ARG(0)) error = OUT_OF_MEMORY;
@@ -451,6 +513,7 @@ CDECL_(alDeleteSources)
         source *s = source_of(MEM32(ARG(1) + 4 * i));
         if (!s) continue;
         sound_lock(&lock);
+        ++s->changes;
         s->state = STOPPED;
         s->queued = s->done = s->used = 0;
         sound_unlock(&lock);
@@ -491,6 +554,7 @@ CDECL_(alSourcei)
     case 0x1009:
         if (ARG(2) && !buffer_of(ARG(2))) break;
         sound_lock(&lock);
+        ++s->changes;
         if (s->state != INITIAL) s->state = STOPPED;
         s->queue[0] = ARG(2);
         s->queued = ARG(2) != 0;
@@ -519,6 +583,7 @@ CDECL_(alSourcePlay)
     source *s = source_of(ARG(0));
     if (!s) return 0;
     sound_lock(&lock);
+    ++s->changes;
     if (s->state != PAUSED) {
         /* A stream that had run out goes on with what is new. OpenAL would play the old pieces again. */
         if (!s->queued || !buffers[s->queue[0]].stream) s->done = 0;
@@ -536,6 +601,7 @@ CDECL_(alSourcePause)
     source *s = source_of(ARG(0));
     if (!s) return 0;
     sound_lock(&lock);
+    ++s->changes;
     if (s->state == PLAYING) s->state = PAUSED;
     sound_unlock(&lock);
     return 0;
@@ -545,6 +611,7 @@ CDECL_(alSourceStop)
     source *s = source_of(ARG(0));
     if (!s) return 0;
     sound_lock(&lock);
+    ++s->changes;
     if (s->state != INITIAL) { s->state = STOPPED; s->done = s->queued; }
     sound_unlock(&lock);
     return 0;
@@ -554,6 +621,7 @@ CDECL_(alSourceQueueBuffers)
     source *s = source_of(ARG(0));
     if (!s) return 0;
     sound_lock(&lock);
+    ++s->changes;
     for (uint32_t i = 0; i < ARG(1); ++i) {
         const uint32_t name = MEM32(ARG(2) + 4 * i);
         if (!buffer_of(name)) continue;
@@ -569,6 +637,7 @@ CDECL_(alSourceUnqueueBuffers)
     const uint32_t count = ARG(1);
     if (!s) return 0;
     sound_lock(&lock);
+    ++s->changes;
     if (count > (uint32_t)s->done) error = INVALID_VALUE;
     else {
         memcpy(ARGP(void, 2), s->queue, 4 * count);

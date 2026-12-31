@@ -78,6 +78,21 @@ went to the home screen and back, so the system's own work there is the likely c
 
 Not tested: a console without CapUnlocker, films, other levels, and how it sounds to the ear, as the run was silent.
 
+## The game waited for the mixer (runs 247 to 249b, 1 January 2027)
+
+The mixer held a lock while it mixed a voice and took it again at once for the next one. The game's thread, which sleeps between its tries, mostly got in only when the whole mix was done. In a timed fight
+(run 247) the sound's update took up to 37 ms in one frame. Now the mixer holds the lock only to copy a voice and to write back how far it got (`mix_one` in `sound.c`). Samples that the game lets go meanwhile are freed afterwards.
+
+The game's waits in a fight of about two minutes in `suburbs-3`, sound on either processor in turns of 8 frames (`LOCK` lines of a measuring build):
+
+| | waits | together | longest | over 1 ms |
+| --- | --- | --- | --- | --- |
+| before (run 248), sound on the fourth / third | 236 / 169 | 805 / 448 ms | 12.3 / 5.3 ms | 212 / 137 |
+| now (run 249b) | 14 / 12 | 5 / 5 ms | 0.5 / 0.6 ms | 0 / 0 |
+
+Streams, music that is, are still mixed with the lock. On the PC a run with 0.6 MB for sounds, which drops and refuses some, went through. **Known fault, older than this:** `EastMall` with only 1.2 MB (`P2_SOUND_MB=1.2`) ends
+with a fault in `alDeleteBuffers` when a sound has to go while a piece of music is opened. The Vita has 24 MB for sounds and has needed 8.8 at most in the runs here, so it was not seen there.
+
 ## Tests
 
 - `python tools/vorbis_check.py`: each of the game's 20 music files, against the game's own decoder. The largest difference is 1 of 32,768.

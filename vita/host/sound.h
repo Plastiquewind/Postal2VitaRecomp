@@ -34,7 +34,19 @@ int sound_thread(const char *name, void (*run)(void), int above);   /* on the fo
 void sound_wait(uint32_t microseconds);
 
 /* A lock for a few microseconds, up to the time of mixing one voice. */
+#if defined(PHASES) && defined(__vita__)
+uint64_t host_ticks_us(void);
+void sound_lock_waited(uint32_t us);            /* sound_out.c: how long the game's thread waits for the mixer */
+static inline void sound_lock(volatile int *l)
+{
+    if (!__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) return;
+    const uint64_t began = host_ticks_us();
+    do sound_wait(20); while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE));
+    sound_lock_waited((uint32_t)(host_ticks_us() - began));
+}
+#else
 static inline void sound_lock(volatile int *l) { while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) sound_wait(20); }
+#endif
 static inline void sound_unlock(volatile int *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
 
 #endif

@@ -92,6 +92,14 @@ static int sound_core(void)
 #ifdef PHASES
 static SceUID threads[8];
 static volatile int on_third;
+static struct { uint32_t times, us, most, over_1, over_5; } waited[2];
+void sound_lock_waited(uint32_t us)
+{
+    if (sceKernelGetCpuId()) return;        /* only the game's thread is on the first */
+    const int k = on_third || sound_core() != SCE_KERNEL_CPU_MASK_SYSTEM;
+    ++waited[k].times; waited[k].us += us; waited[k].over_1 += us >= 1000; waited[k].over_5 += us >= 5000;
+    if (us > waited[k].most) waited[k].most = us;
+}
 void sound_core_third(int third)            /* the trial in phases.c */
 {
     if (sound_core() != SCE_KERNEL_CPU_MASK_SYSTEM || third == on_third) return;
@@ -141,6 +149,10 @@ static void play(void)
             for (int k = 0; k < 4; ++k) if (core[k].times)
                 host_log("MIX on core %d: %u times, %u us, at most %u, %u late\n", k, (unsigned)core[k].times, (unsigned)(core[k].us / core[k].times), (unsigned)core[k].most, (unsigned)core[k].late);
             memset(core, 0, sizeof core);
+            for (int k = 0; k < 2; ++k)
+                host_log("LOCK sound on the %s: the game waited %u times, %u us in all, at most %u, %u over 1 ms, %u over 5 ms\n", k ? "third" : "fourth", (unsigned)waited[k].times,
+                         (unsigned)waited[k].us, (unsigned)waited[k].most, (unsigned)waited[k].over_1, (unsigned)waited[k].over_5);
+            memset(waited, 0, sizeof waited);
         }
 #endif
         if (sceAudioOutOutput(port, mixed[i]) < 0) sound_wait(20000);      /* waits until the buffer before has been played */
