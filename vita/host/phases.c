@@ -177,6 +177,7 @@ void mesh_checks_measure(uint32_t level);     /* mesh_checks.c */
 #ifdef PHASES
 extern int sound_range_last, scene_walk_original, drawn_objects_original, sound_rests, sound_asks_always, sound_updates_always, far_ticks_as_before, scripts_as_before, scene_objects_as_before, fights_as_before, later_off, scene_objects_alone, updates_as_before, shots_as_before, trees_as_before, sound_update_as_before, mesh_checks_as_before, rooms_as_before;    /* scene_walk.c, drawn_objects.c, sound.c */
 static int hud_tree_next;
+static int on_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
 static int no_scene, scene_done;
 #ifdef WORLD_TEST
@@ -203,6 +204,14 @@ void phases_command(const char *command)
     if (!strcmp(command, "meshes")) { if (far_ticks_player(&level)) mesh_checks_measure(level); return; }
     if (!strncmp(command, "survey ", 7)) { survey = atoi(command + 7); return; }
     if (!strncmp(command, "setting ", 8)) { survey_set(atoi(command + 8)); return; }
+#if defined(PHASES) && defined(__vita__)
+    if (!strncmp(command, "size ", 5)) { extern int gpu_eighths_fixed; gpu_eighths_fixed = atoi(command + 5); return; }    /* gxm.c */
+#endif
+    if (!strncmp(command, "tour ", 5)) {
+#ifdef PHASES
+        on_next = 0;                        /* without the clocks of single functions */
+#endif
+        survey_tour(atoi(command + 5)); return; }
     if (!strcmp(command, "people")) { survey_people(); return; }
 #ifdef PHASES
     if (!strncmp(command, "noscene ", 8)) { no_scene = atoi(command + 8) != 0;

@@ -8,6 +8,7 @@ void phases_command(const char *command);
 extern int survey;
 void survey_set(int which);
 unsigned survey_people(void);
+void survey_tour(int on);
 void survey_frame(void);
 void phases_give(const char *class);
 void phases_fight(void);                        /* each frame: after the command "fight 1" the player cannot be hurt and has shots left */

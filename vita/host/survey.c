@@ -152,12 +152,96 @@ static void refill(int on)
     off = !on;
 }
 
+/* "do tour 1": the player visits STOPS places of the level, each far from those before, and looks two ways at each. The log has the mean frame of each view, and at the end
+ * the mean of all and the slowest place, where the player stays. The places are those between which people walk. "do tour 3": the player stays, and the log has the mean of each 100 frames, 8 times, as for a fight. */
+enum { STOPS = 12, VIEWS = 2, LOOK = 60, CALM = 25 };
+static int tour;
+void survey_tour(int on) { tour = on; }
+static void tour_go(const float *to, int view)
+{
+    char text[120];
+    snprintf(text, sizeof text, "%.0f %.0f %.0f %d 0", (double)to[0], (double)to[1], (double)to[2], view * 65536 / VIEWS);
+    phases_go(text);
+}
+static void tour_frame(void)
+{
+    static float (*places)[3], stop[STOPS][3];
+    static uint32_t count, stops, number, worst_us, worst_view;
+    static uint64_t before, us, all, longest;
+    static uint32_t toured;
+    const uint64_t now = host_ticks_us();
+    if (!find_places()) return;
+    if (tour != 1 && tour != 3 && toured != level) { host_log("TOUR stops: another level\n"); tour = 0; return; }
+    toured = level;
+    if (tour == 1) {
+        free(places); places = calloc(actors(), sizeof *places); count = stops = number = worst_us = 0; us = all = 0; tour = 2;
+        for (uint32_t i = 0, n = actors(); places && i < n; ++i) if (actor(i) && is_a(actor(i), "PathNode")) memcpy(places[count++], GPTR(actor(i) + PLACE), 12);
+        for (uint32_t i = 0, n = actors(); places && i < n; ++i) {      /* not near the ways out: they load another level */
+            if (!actor(i) || !is_a(actor(i), "Teleporter")) continue;
+            const float *const out = (const float *)GPTR(actor(i) + PLACE);
+            for (uint32_t k = 0; k < count;) {
+                const float x = places[k][0] - out[0], y = places[k][1] - out[1], z = places[k][2] - out[2];
+                if (x * x + y * y + z * z < 1000.0f * 1000.0f) memcpy(places[k], places[--count], 12); else ++k;
+            }
+        }
+        memcpy(stop[stops++], GPTR(pawn + PLACE), 12);
+        while (stops < STOPS && count) {
+            uint32_t best = 0;
+            float most = -1;
+            for (uint32_t i = 0; i < count; ++i) {
+                float least = 1e30f;
+                for (uint32_t k = 0; k < stops; ++k) {
+                    float d = 0;
+                    for (int x = 0; x < 3; ++x) d += (places[i][x] - stop[k][x]) * (places[i][x] - stop[k][x]);
+                    if (d < least) least = d;
+                }
+                if (least > most) { most = least; best = i; }
+            }
+            memcpy(stop[stops++], places[best], 12);
+        }
+        host_log("TOUR begins: %u places to walk, %u stops\n", (unsigned)count, (unsigned)stops);
+        tour_go(stop[0], 0); longest = 0; before = host_ticks_us();
+        return;
+    }
+    if (tour == 3) { tour = 4; number = 0; us = longest = 0; before = now; return; }
+    if (tour == 4) {
+        us += now - before;
+        if (now - before > longest) longest = now - before;
+        before = now;
+        if (++number % 100) return;
+        host_log("FIGHT %u %6u us a frame, longest %u\n", (unsigned)(number / 100), (unsigned)(us / 100), (unsigned)longest);
+        us = longest = 0;
+        if (number == 800) { tour = 0; survey_people(); }
+        before = host_ticks_us();
+        return;
+    }
+    const uint32_t at_stop = number / LOOK / VIEWS, view = number / LOOK % VIEWS;
+    if (number % LOOK >= CALM) { us += now - before; if (now - before > longest) longest = now - before; }
+    before = now;
+    if (++number % LOOK) return;
+    const uint32_t mean = (uint32_t)(us / (LOOK - CALM));
+    const float *const p = (const float *)GPTR(pawn + PLACE);
+    host_log("TOUR %u.%u %6u us a frame, longest %u, at %.0f %.0f %.0f\n", (unsigned)at_stop, (unsigned)view, (unsigned)mean, (unsigned)longest, (double)p[0], (double)p[1], (double)p[2]);
+    all += mean; us = longest = 0;
+    if (mean > worst_us) { worst_us = mean; worst_view = number / LOOK - 1; }
+    if (number / LOOK < stops * VIEWS) tour_go(stop[number / LOOK / VIEWS], (int)(number / LOOK % VIEWS));
+    else {
+        tour = 0;
+        survey_people();
+        host_log("TOUR ends: %u us a frame, slowest %u at %.0f %.0f %.0f, view %u\n", (unsigned)(all / (stops * VIEWS)), (unsigned)worst_us, (double)stop[worst_view / VIEWS][0], (double)stop[worst_view / VIEWS][1],
+                 (double)stop[worst_view / VIEWS][2], (unsigned)(worst_view % VIEWS));
+        tour_go(stop[worst_view / VIEWS], (int)(worst_view % VIEWS));
+    }
+    before = host_ticks_us();
+}
+
 int survey;
 void survey_frame(void)                     /* between two frames */
 {
     static uint32_t number, counted[SETTINGS], people[SETTINGS];
     static uint64_t before, us[SETTINGS];
     static int going;
+    if (tour) { tour_frame(); return; }
     if (survey != going) { going = survey; number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); survey_set(0); refill(!going); before = host_ticks_us(); return; }
     if (!going) return;
     const uint64_t now = host_ticks_us();

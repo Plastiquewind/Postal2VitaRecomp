@@ -123,6 +123,8 @@ void gpu_buffer_free(d3d_buffer *b);
 /* A level in Direct3D's order, to read and write until it is unlocked. Flags: 0x10 only read, 0x2000 forget what it has. */
 uint8_t *gpu_texture_lock(d3d_texture *t, uint32_t face, uint32_t level, uint32_t flags);
 void gpu_texture_unlock(d3d_texture *t, uint32_t face, uint32_t level);
+extern int gpu_whole_levels;                /* who locks now writes all of a level, so the old pixels need not be read */
+int gpu_texture_from_palette(const uint8_t *rows, const uint8_t *numbers, const uint32_t *palette, uint32_t width, uint32_t height);
 void gpu_clear(const d3d_state *s, uint32_t count, const int32_t *rects, uint32_t flags, uint32_t color, float z, uint32_t stencil);
 void gpu_draw(const d3d_state *s, const d3d_draw *d);
 void gpu_count(int on, uint32_t which);     /* only with WORLD_TEST on the console: count the pixels that can be seen of what is drawn meanwhile */

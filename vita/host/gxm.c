@@ -40,8 +40,9 @@ static SceGxmShaderPatcher *patcher;
 static volatile unsigned int *finished;     /* the last scene it ended */
 static uint32_t scene = 1;                  /* the one being recorded, or the next */
 static int in_scene;
-static struct { d3d_texture *target, *depth; uint32_t width, height; int plain; } now;
+static struct { d3d_texture *target, *depth; uint32_t width, height; int plain; float part; } now;    /* part: of the width and height that is drawn into */
 static uint32_t frame = 1;
+static uint64_t blocked;                    /* what this frame has waited for the chip so far */
 
 static int scene_done(uint32_t n) { return (int32_t)(*finished - n) >= 0; }
 static void scene_wait(uint32_t n)
@@ -51,7 +52,9 @@ static void scene_wait(uint32_t n)
     /* The library waits for one exact value, which an earlier scene's may already have given way to: only good for the last. */
     const SceGxmNotification last = {finished, n};
     while (!scene_done(n)) if (n != scene - 1 || CHECK(sceGxmNotificationWait(&last)) < 0) sceKernelDelayThread(200);
-    sampler_spent[SPENT_WAITING] += host_ticks_us() - began;
+    began = host_ticks_us() - began;
+    sampler_spent[SPENT_WAITING] += began;
+    blocked += began;
 }
 
 /* ---- video memory */
@@ -155,6 +158,38 @@ static void *screen[SCREENS];
 static SceGxmColorSurface screen_surface[SCREENS];
 static SceGxmSyncObject *screen_sync[SCREENS];
 static uint32_t back, front = SCREENS - 1;
+
+/* When the chip falls behind, as behind thick smoke, the frame is drawn smaller, into the corner of a picture of its own, and stretched over the screen. In eighths of the
+ * screen's width and height. */
+int gpu_eighths_fixed;                      /* a test: always this size; 0: as the chip needs it */
+static uint32_t eighths = 8;                /* of the frame being drawn */
+static uint8_t *coarse;
+static SceGxmColorSurface coarse_surface;
+static SceGxmTexture coarse_texture;
+static SceGxmSyncObject *coarse_sync;
+
+static void choose_size(void)
+{
+    enum { LEAST = 5, SLOW = 28000, BEHIND = 3500, LATE = 3, CALM = 90, LONGEST_CALM = 1440 };
+    static uint64_t before;
+    static uint32_t late, quiet, calm = CALM, since_raised = LONGEST_CALM;
+    const uint64_t now_us = host_ticks_us(), whole = now_us - before, waited = blocked;
+    const uint32_t old = eighths;
+    before = now_us; blocked = 0;
+    if (gpu_eighths_fixed) eighths = (uint32_t)gpu_eighths_fixed;
+    else if (whole < 500000) {              /* not after loading */
+        ++since_raised;
+        late = whole > SLOW && waited > BEHIND ? late + 1 : 0;
+        quiet = waited < 1000 || whole < SLOW ? quiet + 1 : 0;
+        if (late >= LATE && eighths > LEAST) {
+            if (since_raised < CALM) { calm *= 2; if (calm > LONGEST_CALM) calm = LONGEST_CALM; }      /* it was too early: the next try waits longer */
+            --eighths; late = quiet = 0;
+        } else if (quiet >= calm && eighths < 8) { ++eighths; quiet = 0; since_raised = 0; }
+        else if (quiet >= LONGEST_CALM) calm = CALM;
+    }
+    if (eighths < 8 && !coarse_sync) eighths = 8;
+    if (eighths != old) host_log("graphics: the picture is %u/8 of the screen now; the chip was %u us behind in a frame of %u\n", (unsigned)eighths, (unsigned)waited, (unsigned)whole);
+}
 
 static void show(const void *data)
 {
@@ -291,7 +326,8 @@ void gpu_texture_free(d3d_texture *t)
 }
 
 /* The game writes a level in rows; they go to video memory in the chip's order when it is done. */
-static struct { d3d_texture *texture; uint32_t face, level; uint8_t *rows; int read_only; } locked[32];
+static struct { d3d_texture *texture; uint32_t face, level; uint8_t *rows; int read_only, there; } locked[32];     /* there: the chip has the new pixels already */
+int gpu_whole_levels;
 
 uint8_t *gpu_texture_lock(d3d_texture *t, uint32_t face, uint32_t level, uint32_t flags)
 {
@@ -304,11 +340,54 @@ uint8_t *gpu_texture_lock(d3d_texture *t, uint32_t face, uint32_t level, uint32_
     uint8_t *rows = calloc(1, pitch * d3d_rows(t->o.format, d3d_level(t->height, level)));
     if (!rows) void_lift_trap(0, "no memory for a texture's rows");
     if (t->o.usage & 3) ONCE("graphics: the game reads a surface it draws into; it gets zeros\n");
-    else if (i->memory && i->written[face] >> level & 1 && !(flags & 0x2000))
+    else if (i->memory && i->written[face] >> level & 1 && !(flags & 0x2000) && !gpu_whole_levels)
         reorder((uint8_t *)i->memory + face * i->face_size + level_at(t, level), rows, pitch, units(t->o.format, t->width, level),
                 units(t->o.format, t->height, level), unit_bytes(t->o.format), 0);
-    locked[n].texture = t; locked[n].face = face; locked[n].level = level; locked[n].rows = rows; locked[n].read_only = (flags & 0x10) != 0;
+    locked[n].texture = t; locked[n].face = face; locked[n].level = level; locked[n].rows = rows; locked[n].read_only = (flags & 0x10) != 0; locked[n].there = 0;
     return rows;
+}
+/* Writes a level of 32 bits a pixel from palette numbers straight into the chip's memory. `rows` is what the lock gave. The
+ * pixels of eight by eight are next to each other there, and are gathered first: that memory takes long writes well only. */
+int gpu_texture_from_palette(const uint8_t *rows, const uint8_t *numbers, const uint32_t *palette, uint32_t width, uint32_t height)
+{
+    uint32_t n = 0;
+    while (n < 32 && !(locked[n].texture && locked[n].rows == rows)) ++n;
+    if (n == 32 || locked[n].read_only) return 0;
+    d3d_texture *t = locked[n].texture;
+    image *i = t->gpu;
+    const uint32_t level = locked[n].level, side = width < height ? width : height;
+    if (!i->memory || t->o.usage & 3 || unit_bytes(t->o.format) != 4 || side < 8 || side & (side - 1) ||
+        width != units(t->o.format, t->width, level) || height != units(t->o.format, t->height, level)) return 0;
+    uint32_t bits = 0;
+    while (1u << bits < side) ++bits;
+    static uint8_t place[64];
+    if (!place[63]) for (uint32_t k = 0; k < 64; ++k) place[k] = (uint8_t)(spread(k >> 3) | spread(k & 7) << 1);
+    uint32_t *chip = (uint32_t *)(void *)((uint8_t *)i->memory + locked[n].face * i->face_size + level_at(t, level));
+    for (uint32_t y = 0; y < height; y += 8) {
+        const uint32_t row = spread(y & (side - 1)) | (width > height ? 0 : y >> bits << (2 * bits));
+        for (uint32_t x = 0; x < width; x += 8) {
+            uint32_t some[64] __attribute__((aligned(16)));
+            const uint8_t *from = numbers + y * width + x, *to = place;
+            for (uint32_t k = 0; k < 8; ++k, from += width, to += 8)
+                for (uint32_t q = 0; q < 8; ++q) some[to[q]] = palette[from[q]];
+            memcpy(chip + (row | spread(x & (side - 1)) << 1 | (width > height ? x >> bits << (2 * bits) : 0)), some, sizeof some);
+        }
+    }
+#ifdef PHASES
+    static uint32_t compared;
+    if (compared < 12) {
+        uint32_t *back = malloc(4 * width * height), wrong = 0;
+        if (back) {
+            reorder((uint8_t *)chip, (uint8_t *)back, 4 * width, width, height, 4, 0);
+            for (uint32_t k = 0; k < width * height; ++k) wrong += back[k] != palette[numbers[k]];
+            host_log("CHECK palette texture %ux%u level %u: %u pixels wrong\n", (unsigned)width, (unsigned)height, (unsigned)level, (unsigned)wrong);
+            free(back);
+            ++compared;
+        }
+    }
+#endif
+    locked[n].there = 1;
+    return 1;
 }
 void gpu_texture_unlock(d3d_texture *t, uint32_t face, uint32_t level)
 {
@@ -316,7 +395,7 @@ void gpu_texture_unlock(d3d_texture *t, uint32_t face, uint32_t level)
     for (uint32_t n = 0; n < 32; ++n) {
         if (locked[n].texture != t || locked[n].face != face || locked[n].level != level) continue;
         if (i->memory && !(t->o.usage & 3) && !locked[n].read_only) {
-            reorder((uint8_t *)i->memory + face * i->face_size + level_at(t, level), locked[n].rows, d3d_row(t->o.format, d3d_level(t->width, level)),
+            if (!locked[n].there) reorder((uint8_t *)i->memory + face * i->face_size + level_at(t, level), locked[n].rows, d3d_row(t->o.format, d3d_level(t->width, level)),
                     units(t->o.format, t->width, level), units(t->o.format, t->height, level), unit_bytes(t->o.format), 1);
             i->written[face] |= (uint16_t)(1u << level);
         }
@@ -746,6 +825,13 @@ static void start(void)
                                     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCREEN_WIDTH, SCREEN_HEIGHT, STRIDE, screen[i]));
         MUST(sceGxmSyncObjectCreate(&screen_sync[i]));
     }
+    if ((coarse = video_new(4 * STRIDE * SCREEN_HEIGHT))) {
+        memset(coarse, 0, 4 * STRIDE * SCREEN_HEIGHT);
+        MUST(sceGxmColorSurfaceInit(&coarse_surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCREEN_WIDTH, SCREEN_HEIGHT, STRIDE, coarse));
+        MUST(sceGxmTextureInitLinear(&coarse_texture, coarse, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, SCREEN_WIDTH, SCREEN_HEIGHT, 1));
+        MUST(sceGxmSyncObjectCreate(&coarse_sync));
+    }
     uint32_t *pixels = video_new(8 * 8 * 4);
     memset(pixels, 0xFF, 8 * 8 * 4);
     MUST(sceGxmTextureInitSwizzled(&white, pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB, 8, 8, 1));
@@ -848,14 +934,16 @@ static int begin_scene(const d3d_state *s)
         CHECK(sceGxmSetVisibilityBuffer(context, counts, COUNTS_APART));
     }
 #endif
-    if (!target || CHECK(sceGxmBeginScene(context, 0, target, NULL, NULL, plain ? screen_sync[back] : color->sync, plain ? &screen_surface[back] : &color->color,
+    const uint32_t part = plain ? eighths : 8, small = part < 8;
+    if (!target || CHECK(sceGxmBeginScene(context, 0, target, NULL, NULL, small ? coarse_sync : plain ? screen_sync[back] : color->sync,
+                                          small ? &coarse_surface : plain ? &screen_surface[back] : &color->color,
                                           depth ? &surface : NULL)) < 0) return 0;
     in_scene = 1;
     told.valid = 0;
-    now.target = t; now.depth = z; now.width = t->width; now.height = t->height; now.plain = plain;
+    now.target = t; now.depth = z; now.width = t->width; now.height = t->height; now.plain = plain; now.part = (float)part / 8;
     color->drawn = frame;
     sceGxmSetViewportEnable(context, SCE_GXM_VIEWPORT_ENABLED);
-    sceGxmSetRegionClip(context, SCE_GXM_REGION_CLIP_NONE, 0, 0, t->width - 1, t->height - 1);
+    sceGxmSetRegionClip(context, SCE_GXM_REGION_CLIP_NONE, 0, 0, t->width * part / 8 - 1, t->height * part / 8 - 1);
     sceGxmSetTwoSidedEnable(context, SCE_GXM_TWO_SIDED_DISABLED);
     return 1;
 }
@@ -883,7 +971,7 @@ static void gpu_clear_untimed(const d3d_state *s, uint32_t count, const int32_t 
     const float value[1][4] = {{(float)(color >> 16 & 255) / 255, (float)(color >> 8 & 255) / 255, (float)(color & 255) / 255, (float)(color >> 24) / 255}};
     sceGxmSetVertexProgram(context, vertex);
     sceGxmSetFragmentProgram(context, fragment);
-    sceGxmSetViewport(context, w / 2, w / 2, h / 2, -h / 2, 0, 1);
+    sceGxmSetViewport(context, w / 2 * now.part, w / 2 * now.part, h / 2 * now.part, -h / 2 * now.part, 0, 1);
     sceGxmSetCullMode(context, SCE_GXM_CULL_NONE);
     sceGxmSetFrontDepthFunc(context, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(context, flags & 2 ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
@@ -1152,7 +1240,7 @@ static void gpu_draw_untimed(const d3d_state *s, const d3d_draw *d)
 
     /* Direct3D's pixels have their centers at whole numbers. The depth bias moves things towards the eye. */
     const float w = (float)s->viewport.width / 2, h = (float)s->viewport.height / 2;
-    const float viewport[6] = {(float)s->viewport.x + w + .5f, w, (float)s->viewport.y + h + .5f, -h, s->viewport.near - (float)s->render[RS_ZBIAS] * 1e-5f,
+    const float part = now.part, viewport[6] = {((float)s->viewport.x + w) * part + .5f, w * part, ((float)s->viewport.y + h) * part + .5f, -h * part, s->viewport.near - (float)s->render[RS_ZBIAS] * 1e-5f,
                                s->viewport.far - s->viewport.near};
     if (all || memcmp(viewport, told.viewport, sizeof viewport)) {
         memcpy(told.viewport, viewport, sizeof viewport);
@@ -1196,9 +1284,8 @@ static void save_picture(const uint8_t *pixels)
 }
 
 /* The game's menu is 1024 x 768 whatever the screen is: such a picture goes to the screen scaled, with its own proportions. */
-static int show_scaled(const d3d_texture *t)
+static int show_stretched(const SceGxmTexture *from, float wide, float high, float part)
 {
-    const image *from = t->gpu;
     SceGxmRenderTarget *target = render_target(SCREEN_WIDTH, SCREEN_HEIGHT);
     vertex_link v = {.vertex = fit_vertex, .stride = {20}};
     v.element[VR_POSITION].type = VT_FLOAT3; v.element[VR_POSITION].present = 1;
@@ -1214,14 +1301,17 @@ static int show_scaled(const d3d_texture *t)
     told.valid = 0;
     now.target = now.depth = NULL;
     /* First a black picture over everything, then the game's. */
-    float across = (float)t->width * SCREEN_HEIGHT / ((float)t->height * SCREEN_WIDTH), down = 1;
+    float across = wide * SCREEN_HEIGHT / (high * SCREEN_WIDTH), down = 1;
     if (across > 1) { down = 1 / across; across = 1; }
     for (int i = 0; i < 8; ++i) {
         float x = i & 1 ? 1 : -1, y = i & 2 ? -1 : 1;
         corner[i][0] = i < 4 ? x : x * across; corner[i][1] = i < 4 ? y : y * down; corner[i][2] = .5f;
-        corner[i][3] = x > 0; corner[i][4] = y < 0;
+        corner[i][3] = x > 0 ? part : 0; corner[i][4] = y < 0 ? part : 0;
+        if (part < 1) {                     /* what lies beside the part is of another frame: stay off its last row and column */
+            corner[i][3] += (x > 0 ? -.5f : .5f) / wide; corner[i][4] += (y < 0 ? -.5f : .5f) / high;
+        }
     }
-    SceGxmTexture c = from->texture;
+    SceGxmTexture c = *from;
     sceGxmTextureSetUAddrMode(&c, SCE_GXM_TEXTURE_ADDR_CLAMP);
     sceGxmTextureSetVAddrMode(&c, SCE_GXM_TEXTURE_ADDR_CLAMP);
     sceGxmTextureSetMinFilter(&c, SCE_GXM_TEXTURE_FILTER_LINEAR);
@@ -1247,6 +1337,8 @@ static int show_scaled(const d3d_texture *t)
     return 1;
 }
 
+static int show_scaled(const d3d_texture *t) { return show_stretched(&((const image *)t->gpu)->texture, (float)t->width, (float)t->height, 1); }
+
 static void gpu_present_untimed(const d3d_surface *surface)
 {
     const image *i = surface->texture->gpu;
@@ -1261,18 +1353,22 @@ static void gpu_present_untimed(const d3d_surface *surface)
     if (frame <= 5 || frame == 60 || frame % 600 == 0)
         host_log("graphics: frame %u, %u draws, %u triangles, %u + %u shaders, video memory %u of %u KB\n", (unsigned)frame, (unsigned)draws, (unsigned)triangles,
                  (unsigned)shader_counts[0], (unsigned)shader_counts[1], (unsigned)(video_used >> 10), (unsigned)(video_size >> 10));
+    if (whole && eighths < 8 && !(i && i->memory) && !show_stretched(&coarse_texture, SCREEN_WIDTH, SCREEN_HEIGHT, (float)eighths / 8)) whole = 0;
     if (splash_is_up() && !draws) whole = 0;        /* an empty picture: the splash stays */
     if (whole) {
         const shown data = {screen[back]};
         if (gpu_picture_wanted || frame == 60 || frame == 600) { scene_wait(scene - 1); save_picture(screen[back]); gpu_picture_wanted = 0; }
         CHECK(sceGxmPadHeartbeat(&screen_surface[back], screen_sync[back]));
+        const uint64_t began = host_ticks_us();
         CHECK(sceGxmDisplayQueueAddEntry(screen_sync[front], screen_sync[back], &data));
+        blocked += host_ticks_us() - began;
         front = back;
         back = (back + 1) % SCREENS;
         if (splash_is_up()) { sceGxmDisplayQueueFinish(); splash_end(); }
     }
     draws = triangles = 0;
     ++frame;
+    choose_size();
 }
 
 /* The same with the time they take. */

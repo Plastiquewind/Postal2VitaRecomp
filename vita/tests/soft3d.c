@@ -63,6 +63,12 @@ int gpu_buffer_new(d3d_buffer *b) { return (b->data = calloc(1, b->length ? b->l
 void gpu_buffer_free(d3d_buffer *b) { free(b->data); }
 uint8_t *gpu_texture_lock(d3d_texture *t, uint32_t face, uint32_t level, uint32_t flags) { (void)flags; return t->data + face * t->size + t->offset[level]; }
 void gpu_texture_unlock(d3d_texture *t, uint32_t face, uint32_t level) { (void)t; (void)face; (void)level; }
+int gpu_whole_levels;
+int gpu_texture_from_palette(const uint8_t *rows, const uint8_t *numbers, const uint32_t *palette, uint32_t width, uint32_t height)
+{
+    (void)rows; (void)numbers; (void)palette; (void)width; (void)height;
+    return 0;
+}
 
 /* ---- textures, unpacked while a frame is drawn */
 typedef struct { const d3d_texture *texture; uint32_t face, level, version; uint8_t *rgba; } unpacked;
