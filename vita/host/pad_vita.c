@@ -47,6 +47,25 @@ static void fingers(uint32_t port)
     }
 }
 
+#ifdef PHASES
+/* The measuring build's command "tap X Y", or "tap X Y X Y" for a second one 0.7 s later (phases.c): a finger on the front, since nothing touches the
+ * screen from afar. It comes down once; the panel's next reading has no such finger, which lifts it. */
+float pad_tap[4];
+int pad_tap_next;
+static void tap(void)
+{
+    static uint64_t second;
+    const uint64_t now = host_ticks_us();
+    const int again = second && now >= second;
+    if (!pad_tap_next && !again) return;
+    const corners_finger f = {99, pad_tap[again ? 2 : 0], pad_tap[again ? 3 : 1]};
+    second = !again && pad_tap_next == 4 ? now + 700000 : 0;
+    pad_tap_next = 0;
+    corners_touch(0, &f, 1, now);
+    host_log("TAP %d %d\n", (int)f.x, (int)f.y);
+}
+#endif
+
 int host_pad_read(host_pad *pad)
 {
     static const struct { uint32_t vita; uint16_t pad; } keys[] = {
@@ -64,6 +83,9 @@ int host_pad_read(host_pad *pad)
     pad->left_x = left[0]; pad->left_y = left[1]; pad->right_x = right[0]; pad->right_y = right[1];
     fingers(SCE_TOUCH_PORT_FRONT);
     fingers(SCE_TOUCH_PORT_BACK);
+#ifdef PHASES
+    tap();
+#endif
     pad->buttons |= (uint16_t)corners_buttons(host_ticks_us());
     return 1;
 }

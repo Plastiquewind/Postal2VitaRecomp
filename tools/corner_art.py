@@ -1,7 +1,8 @@
 """Draws the pictures of the buttons on the touch screen (vita/host/corners.c) and writes them to vita/host/corner_art.h.
 
 All of it is drawn here, nothing comes from the game: clots of blood like those behind the game's own icons, with a pistol and an
-arrow (previous, next weapon), a crouching man, a boot, and magnifying glasses for when the weapon buttons zoom. The same pictures
+arrow (previous, next weapon), a crouching man, a boot, three dots for more, what those open (a finger, a man on the ground, a grenade), and
+magnifying glasses for when the weapon buttons zoom. The same pictures
 take the places of L1, R1, L3 and R3 in the game's hints, because the Vita has none of those buttons. The hints with L1 and R1
 are about zooming, so there these are the magnifying glasses.
 
@@ -150,21 +151,79 @@ def lens(d, plus):
         d.rectangle((x - wide, y - long, x + wide, y + long), fill=255)
 
 
+def dots(d):
+    for x in (24, 50, 76):
+        a, b = at([(x, 50)])[0]
+        s = N * .062
+        d.ellipse((a - s, b - s, a + s, b + s), fill=255)
+
+
+def cross(d):
+    limb(d, [(28, 28), (72, 72)], .085)
+    limb(d, [(72, 28), (28, 72)], .085)
+
+
+def finger(d):
+    """The back of a hand with the middle finger up."""
+    d.rounded_rectangle((*at([(27, 48)])[0], *at([(75, 88)])[0]), N * .05, fill=255)
+    for x, top in ((33, 41), (45, 4), (57, 40), (69, 44)):
+        limb(d, [(x, top + 5), (x, 60)], .078)
+    limb(d, [(25, 74), (17, 60), (27, 54)], .062)
+
+
+def knuckles(d):
+    for x in (39, 51, 63):
+        d.line(at([(x, 46), (x, 62)]), fill=0, width=int(N * .010))
+
+
+def get_down(d):
+    """Someone lying on the ground under an arrow."""
+    a, b = at([(14, 76)])[0]
+    s = N * .058
+    d.ellipse((a - s, b - s, a + s, b + s), fill=255)
+    limb(d, [(29, 78), (60, 80)], .095)
+    limb(d, [(60, 81), (92, 84)], .062)
+    d.polygon(at([(43, 8), (61, 8), (61, 34), (76, 34), (52, 62), (28, 34), (43, 34)]), fill=255)
+
+
+def grenade(d):
+    a, b = at([(46, 62)])[0]
+    s = N * .165
+    d.ellipse((a - s, b - s * 1.12, a + s, b + s * 1.12), fill=255)
+    d.polygon(at([(37, 22), (57, 22), (57, 40), (37, 40)]), fill=255)
+    limb(d, [(50, 20), (70, 26), (78, 58)], .04)
+    a, b = at([(24, 24)])[0]
+    s = N * .062
+    d.ellipse((a - s, b - s, a + s, b + s), outline=255, width=int(N * .022))
+
+
+def grooves(d):
+    for y in (52, 64, 76):
+        d.line(at([(20, y), (72, y)]), fill=0, width=int(N * .012))
+    for x in (36, 47, 58):
+        d.line(at([(x, 42), (x, 90)]), fill=0, width=int(N * .012))
+
+
+def icons():
+    """In the order of the enum in corners.c; the two lenses stand in for the weapon buttons when those zoom."""
+    return [icon(3, lambda d: (pistol(d, False), arrow(d, False)), lambda d: grips(d, False)),
+            icon(21, lambda d: (pistol(d, True), arrow(d, True)), lambda d: grips(d, True)),
+            icon(40, croucher), icon(57, boot, laces), icon(71, dots), icon(84, finger, knuckles), icon(95, get_down), icon(118, grenade, grooves),
+            icon(3, lambda d: lens(d, False)), icon(21, lambda d: lens(d, True)), icon(71, cross)]
+
+
 def dxt(picture, form):
     f = io.BytesIO()
     picture.save(f, "DDS", pixel_format=form)
     data = f.getvalue()[128:]
-    assert len(data) == picture.width * picture.height
+    assert len(data) == picture.width * picture.height // (2 if form == "DXT1" else 1)
     return data
 
 
 def main():
-    corners = [icon(3, lambda d: (pistol(d, False), arrow(d, False)), lambda d: grips(d, False)),
-               icon(21, lambda d: (pistol(d, True), arrow(d, True)), lambda d: grips(d, True)),
-               icon(40, croucher), icon(57, boot, laces),
-               icon(3, lambda d: lens(d, False)), icon(21, lambda d: lens(d, True))]
-    hints = [corners[4], corners[5], corners[2], corners[3]]
-    atlas = Image.new("RGBA", (4 * SIZE, 2 * SIZE))
+    corners = icons()
+    hints = [corners[8], corners[9], corners[2], corners[3]]
+    atlas = Image.new("RGBA", (4 * SIZE, 4 * SIZE))
     for i, c in enumerate(corners):
         atlas.paste(c, (i % 4 * SIZE, i // 4 * SIZE))
     text = "/* Written by tools/corner_art.py: the buttons as DXT5, the hints as DXT3. */\n#include <stdint.h>\n"
@@ -174,10 +233,10 @@ def main():
             text += "{" + "\n".join("".join(f"{b}," for b in one[i:i + 48]) for i in range(0, len(one), 48)) + "},\n"
         text += "};\n"
     (ROOT / "vita/host/corner_art.h").write_text(text)
-    sheet = Image.new("RGBA", (4 * SIZE, 2 * SIZE), (112, 100, 82, 255))
+    sheet = Image.new("RGBA", (4 * SIZE, 4 * SIZE), (112, 100, 82, 255))
     for i, p in enumerate(corners):
         sheet.alpha_composite(p, (i % 4 * SIZE, i // 4 * SIZE))
-    sheet.resize((8 * SIZE, 4 * SIZE), Image.LANCZOS).save(ROOT / "build/corner_art.png")
+    sheet.save(ROOT / "build/corner_art.png")
 
 
 if __name__ == "__main__":

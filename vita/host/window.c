@@ -1,5 +1,6 @@
 /* USER32 and GDI32 for a machine without a desktop: windows exist, get their messages and are never drawn. */
 #include "shim.h"
+#include "corners.h"
 #include <stdio.h>
 #include <strings.h>
 
@@ -377,6 +378,7 @@ static uint32_t post(uint32_t handle, uint32_t message, uint32_t wide, uint32_t 
 static uint32_t take(uint32_t out, int remove)
 {
     if (host_frame) host_frame();
+    corners_act();
     if (recomp_yield_hook) recomp_yield_hook();
     if (!queue_count) return 0;
     memcpy(GPTR(out), queue[queue_first], 16);

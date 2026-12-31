@@ -536,6 +536,7 @@ static uint32_t open_handle(const char *name, uint32_t access, uint32_t how)
     else {
         h->fd = -1;
         h->cached = blocks_file(path);
+        how_to_play_file(path, h->cached);
         h->size = length;                   /* it opens when it is read */
     }
     if (h->fd < 0 && !h->cached) {
@@ -720,6 +721,7 @@ WINAPI_(ReadFile, 5)
         done += (uint32_t)n;
         h->at += n;
     }
+    if (h && h->cached && done) how_to_play_read(h->cached, h->at - done, ARGP(uint8_t, 1), done);
     if (ARG(3)) MEM32(ARG(3)) = done;
     return h != NULL;
 }

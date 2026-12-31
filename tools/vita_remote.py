@@ -5,7 +5,7 @@ usage: python tools/vita_remote.py [--ip ADDRESS] ACTION...
   log [FILE]          fetches the game's log (build/console/remote_log.txt)
   get REMOTE LOCAL    put LOCAL REMOTE    ls REMOTE       e.g. ux0:data/postal2
   shot FILE           the game's next picture
-  update              puts build/vita/eboot.bin and build/ready/shaders.bin into the installed game, which must not run
+  update              puts build/vita/eboot.bin, build/ready/shaders.bin and build/art/how_to_play.bin into the installed game, which must not run
 The address is kept in build/vita_ip.txt.
 """
 import ftplib
@@ -150,7 +150,7 @@ def main():
         Image.open(raw).convert("RGB").save(rest[0])
     elif action == "update":
         f.quit()                                # one client at a time
-        for source in (ROOT / "build/vita/eboot.bin", ROOT / "build/ready/shaders.bin"):
+        for source in (ROOT / "build/vita/eboot.bin", ROOT / "build/ready/shaders.bin", ROOT / "build/art/how_to_play.bin"):
             if not source.exists():
                 continue
             put_safely(ip, source, f"ux0:app/{TITLE}/{source.name}")

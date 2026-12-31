@@ -1488,6 +1488,8 @@ static void gpu_present_untimed(const d3d_surface *surface)
                  (unsigned)shader_counts[0], (unsigned)shader_counts[1], (unsigned)(video_used >> 10), (unsigned)(video_size >> 10));
     if (whole && eighths < 8 && !(i && i->memory) && !show_stretched(&coarse_texture, SCREEN_WIDTH, SCREEN_HEIGHT, (float)eighths / 8)) whole = 0;
     if (splash_is_up() && !draws) whole = 0;        /* an empty picture: the splash stays */
+    extern int d3d8_unfinished;
+    if (d3d8_unfinished && whole) { whole = 0; host_log("graphics: frame %u is not shown, %u draws put things on the card\n", (unsigned)frame, (unsigned)draws); }
     if (whole) {
         const shown data = {screen[back]};
         if (gpu_picture_wanted || frame == 60 || frame == 600) { scene_wait(scene - 1); save_picture(screen[back]); gpu_picture_wanted = 0; }

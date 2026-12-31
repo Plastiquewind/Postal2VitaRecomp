@@ -9,6 +9,7 @@
 #include "shared_keys.h"
 #include "sound.h"
 #include "splash.h"
+#include "first_start.h"
 #include "picture_size.h"
 #include <kubridge.h>
 #include <malloc.h>
@@ -233,8 +234,10 @@ int main(void)
     sceIoMkdir("ux0:data/postal2", 0777);
     host_log("POSTAL 2, built " __DATE__ " " __TIME__ "\n");
     find_code();
+    int without = 0;                        /* without kubridge, each of its functions answers -1 */
     for (SceUInt32 type = 0; type < 3; ++type) {
         int r = kuKernelRegisterExceptionHandler(type, on_fault, NULL, NULL);
+        without += r < 0;
         if (r < 0) host_log("no handler for faults of type %u: %08X\n", (unsigned)type, (unsigned)r);
     }
     scePowerSetArmClockFrequency(444);
@@ -255,6 +258,10 @@ int main(void)
     memory_line("at the start");
     host_pad_start();
     splash_show(FOLDER "game/System/Postal2Splash.bmp");
+    const char *wrong = without == 3 ? "The plugin kubridge.skprx is not running. The game needs it for its memory.\n\nPut it into the folder ur0:tai (or "
+        "ux0:tai, if that is where your config.txt is), add this line below *KERNEL in config.txt, and start the console anew:\nur0:tai/kubridge.skprx\n\n"
+        "The README of the port has the links." : first_start(FOLDER "game", FOLDER "system", FOLDER "save");
+    if (wrong) { message_show(wrong); host_exit(3); }
     picture_size_start(FOLDER "save");
     gpu_make_shaders();
     /* args.txt: more words for the command line, such as a map's name. */

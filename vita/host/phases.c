@@ -152,6 +152,28 @@ static void kill_one(int car)               /* the nearest person dies, or the n
 }
 #endif
 
+#ifdef FIGHTS
+/* "do ending": the campaign ends as after the last errand: the script P2GameInfoSingle.EndOfGame(player), then the statistics and the menu. */
+static void end_game(void)
+{
+    static const wchar16 ending[] = {'E','n','d','O','f','G','a','m','e',0};
+    uint32_t level, name = 0;
+    const uint32_t player = far_ticks_player(&level), game = object_variable("LevelInfo", "Game");
+    if (!player || !game) return;
+    const uint32_t naming[2] = {ADDRESS(ending), 1};
+    g_ecx = ADDRESS(&name);
+    guest_call(FNAME_NEW, 2, naming, 1);
+    const uint32_t finding[2] = {name, 0}, of = MEM32(MEM32(MEM32(level + 0x2C)) + game);
+    if (!of) return;
+    g_ecx = of;
+    uint32_t parameters[16] = {player};
+    const uint32_t event[3] = {guest_call(FIND_FUNCTION, 2, finding, 1), ADDRESS(parameters), 0};
+    host_log("ENDING\n");
+    g_ecx = of;
+    guest_call(PROCESS_EVENT, 3, event, 1);
+}
+#endif
+
 /* The player gets a weapon, as Inventory.PistolWeapon, and takes it in hand if it is the best one. */
 void phases_give(const char *class)
 {
@@ -199,6 +221,7 @@ void phases_command(const char *command)
 #ifdef FIGHTS
     if (!strcmp(command, "kill")) { kill_one(0); return; }
     if (!strcmp(command, "blast")) { kill_one(1); return; }
+    if (!strcmp(command, "ending")) { end_game(); return; }
     if (!strcmp(command, "oldheads")) { sound_heads_as_before = 1; host_log("sound heads: read from the card, as before\n"); return; }
     if (!strcmp(command, "cars")) { kill_one(2); return; }
     if (!strcmp(command, "meshes")) { if (far_ticks_player(&level)) mesh_checks_measure(level); return; }
@@ -206,6 +229,12 @@ void phases_command(const char *command)
     if (!strncmp(command, "setting ", 8)) { survey_set(atoi(command + 8)); return; }
 #if defined(PHASES) && defined(__vita__)
     if (!strncmp(command, "small ", 6)) { extern int scene_smallest_fixed; scene_smallest_fixed = atoi(command + 6); return; }    /* scene_walk.c */
+    if (!strncmp(command, "tap ", 4)) {      /* pad_vita.c */
+        extern float pad_tap[4];
+        extern int pad_tap_next;
+        pad_tap_next = sscanf(command + 4, "%f %f %f %f", &pad_tap[0], &pad_tap[1], &pad_tap[2], &pad_tap[3]);
+        return;
+    }
     if (!strncmp(command, "burst ", 6)) { extern int gpu_burst; gpu_burst = 1; return; }      /* gxm.c */
     if (!strncmp(command, "keep ", 5)) {     /* one way of a trial for good: "keep tail 1" is as before */
         const int on = command[strlen(command) - 1] == '1';
@@ -737,6 +766,8 @@ static void new_frame(void)
         clear();
         return;
     }
+    static uint32_t loads;
+    if (loads != host_level_loads) { loads = host_level_loads; clear(); return; }     /* scripts of the last level may be gone: no names of them */
     if (++frames < 150) return;
     report();
     clear();

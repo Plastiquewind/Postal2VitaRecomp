@@ -6,7 +6,6 @@
  * here stops the game with its name. */
 #include "shim.h"
 #include "d3d8.h"
-#include "picture_size.h"
 #include "corners.h"
 #include "blocks.h"
 #include "sound_later.h"
@@ -247,12 +246,6 @@ static uint32_t mode(uint32_t *m)
     m[0] = SCREEN_WIDTH; m[1] = SCREEN_HEIGHT; m[2] = 60; m[3] = F_X8R8G8B8;
     return 0;
 }
-static uint32_t offered_mode(uint32_t which, uint32_t *m)
-{
-    mode(m);
-    picture_size(which, &m[0], &m[1]);
-    return 0;
-}
 ANSWER_(d3_GetAdapterCount, 1, 1)
 METHOD_(d3_GetAdapterIdentifier, 4)
 {
@@ -262,8 +255,8 @@ METHOD_(d3_GetAdapterIdentifier, 4)
     strcpy(id + 512, "PlayStation Vita");
     return 0;
 }
-ANSWER_(d3_GetAdapterModeCount, 2, PICTURE_SIZES)
-METHOD_(d3_EnumAdapterModes, 4) { return ARG(2) < PICTURE_SIZES ? offered_mode(ARG(2), ARGP(uint32_t, 3)) : INVALID; }
+ANSWER_(d3_GetAdapterModeCount, 2, 1)
+METHOD_(d3_EnumAdapterModes, 4) { return ARG(2) ? INVALID : mode(ARGP(uint32_t, 3)); }
 METHOD_(d3_GetAdapterDisplayMode, 3) { return mode(ARGP(uint32_t, 2)); }
 METHOD_(d3_CheckDeviceType, 6) { return ARG(2) == 1 ? 0 : NOTAVAILABLE; }
 METHOD_(d3_CheckDeviceFormat, 7)
@@ -331,7 +324,6 @@ static uint32_t reset(uint32_t *p)
     default_state();
     bind(&state.target, back_buffer); bind(&state.depth, auto_depth);
     full_viewport();
-    picture_size_now(p[0], p[1]);
     return 0;
 }
 
@@ -354,6 +346,15 @@ void d3d8_show_game(void)
     blocks_picture();
     sound_heads_picture();
 }
+/* After a level has loaded, the renderer puts everything on the card during the first picture (SetPrecacheMode), and that picture itself is drawn with a checkerboard
+ * for textures and black boxes round the icons. A PC shows it for a moment; here the game's first autosave, or the wait for the second picture, kept it on the
+ * screen for seconds. It is not shown (gxm.c): the picture of loading stays until the next. */
+int d3d8_unfinished;
+#ifndef WORLD_TEST                          /* world_test.c has the function then */
+void __real_sub_98B84B40(void);
+void __wrap_sub_98B84B40(void);
+void __wrap_sub_98B84B40(void) { d3d8_unfinished = 1; __real_sub_98B84B40(); }
+#endif
 /* The picture itself, by the thread that draws. When that is the renderer's, the game's thread did its part when it wrote Present down (second_core.c). */
 void d3d8_show(void);
 void d3d8_show(void)
@@ -363,6 +364,7 @@ void d3d8_show(void)
     corners_draw();
     world_test_present();
     gpu_present(back_buffer);
+    d3d8_unfinished = 0;
     if (d3d8_frames == 5) blocks_started();
 }
 METHOD_(dev_Present, 5)

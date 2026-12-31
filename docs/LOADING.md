@@ -200,6 +200,28 @@ and loads with the filter for foul language on. What is left of the scripts is s
 `vita/host/splash.c` shows the game's own `System/Postal2Splash.bmp` from the player's copy, and below it a bar with a moving light. It
 stays until the first picture with something in it.
 
+## The first picture of a level
+
+While the first picture after a load is drawn, the renderer puts everything of the level on the card (22,571 draws in `intro`, 25,316 in `suburbs-3`), and the picture
+itself has a checkerboard or nothing for textures and black boxes round the icons. A PC shows it for a moment; on the Vita the first autosave follows, and `Hospital` still
+showed it more than 7 seconds after it arrived. `d3d8.c` marks this picture when the renderer switches to that work (`SetPrecacheMode`), and `gxm.c` does not show it: the picture of
+loading stays until the next one.
+
+On 31 December the Vita loaded 49 levels one after another from the game's console, in the measuring build: 16 to 58 s for a level from another one, mostly without a list, and 94 to 144 s
+for a start of the app straight into a level. The game stopped several times on the way, because the measuring code asked for names of scripts that had gone with the last level; `phases.c`
+is not in the normal build. With that corrected, the 11 levels around these places loaded and ran on for 25 s each.
+Not tried: the night versions of the levels, and finishing the errands.
+
+## The first start
+
+`vita/host/first_start.c` prepares the player's copy, so that nobody needs a PC with this repository for it. The translation expects the game's 13 programs at other addresses than
+the files have, with one routine changed. The app compares each with the SHA-256 of the version that was translated (`vita/host/modules.h`), moves and changes it as
+`tools/trial_lift.py` does, and writes it to `ux0:data/postal2/system`. `Postal2.ini` and `User.ini` are made from the game's `Default.ini` and `DefUser.ini`
+with the settings for the Vita, unless they are there already. If the game, a file of it, the right version or the plugin kubridge is missing, the app says so on the screen
+(`message_show` in `splash.c`, letters from `tools/message_font.py`) and ends.
+
+`python tools/first_start_check.py` runs the same C file in WSL: all 13 programs are the same, byte for byte, as those the PC made, and a wrong or missing file gives its message.
+
 ## Icon and LiveArea
 
 `tools/vita_art.py` makes the icon, the picture while the app starts (`pic0.png`) and the background and start gate of the LiveArea page, and

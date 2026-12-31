@@ -21,7 +21,7 @@ import runtime_header
 
 GAME = os.environ.get("POSTAL2_GAME", "C:/Program Files (x86)/Steam/steamapps/common/POSTAL2Complete")
 OUT, RUN = d.ROOT / "build/boot", d.ROOT / "build/run"
-HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "texts", "shared_keys", "level_change", "d3d8", "world_test", "picture_size", "shaders", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "fast_scripts", "fast_interpreter", "far_ticks", "fog_slides", "fast_updates", "shots", "fast_ragdoll", "hud_again", "fast_palette", "sound_later", "sound_heads", "helpers", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "of_class", "near_actors", "draw_states", "draw_calls", "later", "skin", "matrix", "line_checks", "line_actors", "mesh_checks", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "survey", "sound", "sound_actors", "sound_update", "sound_out", "music", "vorbis",
+HOST = ("cpu", "first_start", "achievements", "how_to_play", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input", "allocator", "texts", "shared_keys", "level_change", "d3d8", "world_test", "picture_size", "shaders", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "fast_scripts", "fast_interpreter", "far_ticks", "fog_slides", "fast_updates", "shots", "fast_ragdoll", "hud_again", "fast_palette", "sound_later", "sound_heads", "helpers", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "of_class", "near_actors", "draw_states", "draw_calls", "later", "skin", "matrix", "line_checks", "line_actors", "mesh_checks", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "survey", "sound", "sound_actors", "sound_update", "sound_out", "music", "vorbis",
         "boot", "platform_linux")
 
 # Functions of the game that vita/host/fast_load.c, fast_view.c, fast_collect.c, fast_light.c, fast_ground.c, fast_scripts.c, fast_interpreter.c and shared_keys.c stand in front of.
@@ -32,7 +32,7 @@ WRAPPED = ("sub_9802A540", "sub_9805BAF0", "sub_98965620", "sub_98029D80", "sub_
            "sub_98B82F00", "sub_98B82730", "sub_98B85060", "sub_98B83390",
            "sub_983FB7A0", "sub_983FB9C0", "sub_983C8BB0", "sub_98459420", "sub_98476FF0", "sub_983FD680", "sub_98417CF0", "sub_983A7FB0", "sub_983A88C0", "sub_983A65D0",
            "sub_983A6E80", "sub_984B71B0", "sub_984B6380", "sub_984026B0", "sub_9842AA10", "sub_98AF6050", "sub_98AF7B70", "sub_98AFA720", "sub_98AF2D40", "sub_98406250",
-           "sub_9806D030", "sub_984921F0", "sub_984AE370", "sub_984AE4F0", "sub_98470420", "sub_984703E0", "sub_9835E580", "sub_9835D060", "sub_9846DAB0", "sub_984E9AC0", "sub_984DC230", "sub_98056310", "sub_98057020", "sub_984EDC80", "sub_98B88A40")
+           "sub_9806D030", "sub_984921F0", "sub_984AE370", "sub_984AE4F0", "sub_98470420", "sub_984703E0", "sub_9835E580", "sub_9835D060", "sub_9846DAB0", "sub_984E9AC0", "sub_984DC230", "sub_98056310", "sub_98057020", "sub_984EDC80", "sub_98B88A40", "sub_98486620", "sub_98B84B40")
 
 
 def quiet(command, **more):
@@ -155,6 +155,7 @@ def main():
     p.add_argument("--draw", action="store_true", help="use the game's Direct3D renderer; the step `shot NAME` saves a frame as build/RUN/NAME.png")
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--sound", action="store_true", help="with sound, which goes to build/NAME/sound.wav")
+    p.add_argument("--fresh", action="store_true", help="with the settings of a first start on the Vita (tools/first_start_check.py makes them)")
     p.add_argument("--travel", metavar="MAP", help="go on to this map as soon as the first one runs")
     args, more = p.parse_known_args()
     global RUN
@@ -170,11 +171,14 @@ def main():
         shutil.copy(os.environ["P2_LIST"], RUN / ("level.list" if args.arguments else "start.list"))
     (RUN / "System/Postal2.ini").write_bytes(settings(args.draw))
     (RUN / "System/User.ini").write_bytes(user_settings())
+    if args.fresh:
+        for name in ("Postal2.ini", "User.ini"):
+            shutil.copy(d.ROOT / "build/first_start/fresh/save/System" / name, RUN / "System" / name)
     if args.travel:
         (RUN / "System/travel.txt").write_text(f"open {args.travel}\n")
         more.append("EXEC=travel.txt")
     line = " ".join(["Postal2.exe", *args.arguments, "-lazy", *([] if args.sound else ["-nosound"]), "-norunaway", *more])
-    r = subprocess.run(["wsl", "-d", "Ubuntu", "--", "env", *os.environ.get("P2_ENV", "").split(), f"P2_SHOTS={d.wsl(RUN)}", f"P2_SHADERS={d.wsl(d.ROOT / 'build/shaders')}", f"P2_PROFILE={args.profile}", *([f"P2_SOUND={d.wsl(RUN)}/sound.raw"] if args.sound else []), quoted("P2_COMMANDS", args.commands), quoted("P2_STEPS", args.steps), "timeout", "-k", "5", str(args.seconds), "prlimit", f"--nofile={os.environ.get('P2_FILES', '48')}", "nice", "-n", "19", d.wsl(os.environ.get("P2_BOOT") or OUT / "boot"),
+    r = subprocess.run(["wsl", "-d", "Ubuntu", "--", "env", *os.environ.get("P2_ENV", "").split(), f"P2_SHOTS={d.wsl(RUN)}", f"P2_SHADERS={d.wsl(d.ROOT / 'build/shaders')}", f"P2_PROFILE={args.profile}", f"P2_HOW_TO_PLAY={d.wsl(d.ROOT / 'build/art/how_to_play.bin')}", *([f"P2_SOUND={d.wsl(RUN)}/sound.raw"] if args.sound else []), quoted("P2_COMMANDS", args.commands), quoted("P2_STEPS", args.steps), "timeout", "-k", "5", str(args.seconds), "prlimit", f"--nofile={os.environ.get('P2_FILES', '48')}", "nice", "-n", "19", d.wsl(os.environ.get("P2_BOOT") or OUT / "boot"),
                         d.wsl(d.ROOT / "generated/input"), d.wsl(GAME), d.wsl(RUN), line], capture_output=True,
                        creationflags=d.PROCESS)
     for shot in RUN.glob("*.ppm"):

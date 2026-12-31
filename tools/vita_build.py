@@ -18,6 +18,7 @@ from pathlib import Path
 import difftest as d
 from boot import WRAPPED
 import runtime_header
+import how_to_play
 import vita_art
 
 SDK = Path(os.environ.get("VITASDK", "C:/vitasdk"))
@@ -25,12 +26,12 @@ SDK = Path(os.environ.get("VITASDK", "C:/vitasdk"))
 PLAIN = os.environ.get("P2_LOOKUP") == "plain"
 OUT = d.ROOT / ("build/vita_plain" if PLAIN else "build/vita")
 SYSROOT = SDK / "arm-vita-eabi"
-TITLE, NAME, VERSION = "PSTL00002", "POSTAL 2", "00.01"
+TITLE, NAME, VERSION = "PSTL00002", "POSTAL 2", "00.10"
 # VitaSDK gcc's ABI: Thumb-2, small enums, no position independent code, emulated thread-local storage.
 TARGET = ["--target=armv7a-none-eabihf", "-mcpu=cortex-a9", "-mfpu=neon", "-mfloat-abi=hard", "-mthumb", "-fshort-enums", "-fno-pic",
           "-fno-pie", "-femulated-tls", "-D__vita__=1", f"--sysroot={SYSROOT.as_posix()}", "-ffunction-sections", "-fdata-sections",
           "-fno-unwind-tables"]
-HOST = ("cpu", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input",
+HOST = ("cpu", "first_start", "achievements", "how_to_play", "second_core", "pe_image", "imports", "memory", "text", "eh", "crt", "files", "kernel", "window", "misc", "threads", "input",
         "allocator", "texts", "shared_keys", "level_change", "world_test", "blocks", "fast_load", "fast_save", "fast_settings", "fast_collect", "fast_view", "fast_light", "fast_ground", "fast_scripts", "fast_interpreter", "far_ticks", "fog_slides", "fast_updates", "shots", "fast_ragdoll", "hud_again", "fast_palette", "sound_later", "sound_heads", "helpers", "scene_objects", "scene_walk", "drawn_objects", "dead_actors", "of_class", "near_actors", "draw_states", "draw_calls", "later", "skin", "matrix", "line_checks", "line_actors", "mesh_checks", "corners", "weapon_strip", "clipped_text", "short_particles", "stale_links", "phases", "survey", "sound", "sound_actors", "sound_update", "sound_out", "music", "vorbis", "splash", "clock", "pad_vita", "sampler_vita", "d3d8", "picture_size", "boot", "platform_vita", "gxm", "shaders", "vita_main")
 STUBS = ("SceGxm", "SceAudio", "SceDisplay", "SceCtrl", "SceTouch", "SceSysmodule", "ScePower", "SceRtc", "SceLibKernel", "SceKernelThreadMgr", "SceSysmem",
          "SceProcessmgr", "SceKernelModulemgr", "SceIofilemgr", "SceNet", "SceNetCtl", "SceAppMgr")
@@ -194,7 +195,7 @@ def package():
     run([tool / "vita-make-fself.exe", "-c", "-na", OUT / "postal2.velf", OUT / "eboot.bin"])
     run([tool / "vita-mksfoex.exe", "-s", f"TITLE_ID={TITLE}", "-s", f"APP_VER={VERSION}", "-d", "ATTRIBUTE2=12", NAME, OUT / "param.sfo"])
     run([tool / "vita-pack-vpk.exe", "-s", OUT / "param.sfo", "-b", OUT / "eboot.bin", *(["-a", f"{READY}=shaders.bin"] if READY.exists() else []),
-         *(part for source, place in vita_art.files() for part in ("-a", f"{source}={place}")), OUT / "postal2.vpk"])
+         *(part for source, place in (*how_to_play.files(), *vita_art.files()) for part in ("-a", f"{source}={place}")), OUT / "postal2.vpk"])
     for name in ("eboot.bin", "postal2.vpk"):
         print(name, (OUT / name).stat().st_size)
 

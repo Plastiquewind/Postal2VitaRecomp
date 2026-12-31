@@ -4,6 +4,8 @@
 #include "shim.h"
 #include "blocks.h"
 #include "splash.h"
+#include "message_font.h"
+#include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/sysmem.h>
@@ -101,4 +103,62 @@ void splash_end(void)
     sceDisplayWaitVblankStart();
     pixels = NULL;
     sceKernelFreeMemBlock(memory);
+}
+
+static uint32_t letter(char c) { return c >= ' ' && c <= '~' ? (uint32_t)(c - ' ') : (uint32_t)('?' - ' '); }
+static void draw_letter(uint32_t which, uint32_t left, uint32_t top, uint32_t color)
+{
+    const uint32_t row = (letter_width[which] + 1u) / 2;
+    const uint8_t *dots = letter_dots + letter_start[which];
+    for (uint32_t y = 0; y < LETTER_HEIGHT; ++y)
+        for (uint32_t x = 0; x < letter_width[which]; ++x) {
+            const uint32_t strength = (dots[y * row + x / 2] >> 4 * (x & 1) & 15) * 17;
+            uint32_t out = 0xFF000000u;
+            for (int c = 0; c < 24; c += 8) out |= (color >> c & 255) * strength / 255 << c;
+            if (strength && left + x < SCREEN_WIDTH && top + y < SCREEN_HEIGHT) pixels[(top + y) * SCREEN_WIDTH + left + x] = out;
+        }
+}
+/* Returns the place below. Lines are broken at spaces, and a path, which has none, at its slashes. */
+static uint32_t draw_text(const char *text, uint32_t top, uint32_t color)
+{
+    enum { LEFT = 60, WIDE = SCREEN_WIDTH - 2 * LEFT };
+    while (*text) {
+        uint32_t length = 0, fits = 0, wide = 0;
+        for (; text[length] && text[length] != '\n'; ++length) {
+            wide += letter_width[letter(text[length])];
+            if (wide > WIDE) break;
+            if (text[length] == ' ' || text[length] == '/') fits = length + 1;
+        }
+        if (text[length] && text[length] != '\n' && fits) length = fits;
+        for (uint32_t i = 0, x = LEFT; i < length; ++i) {
+            draw_letter(letter(text[i]), x, top, color);
+            x += letter_width[letter(text[i])];
+        }
+        top += length ? LETTER_HEIGHT : LETTER_HEIGHT / 2;
+        text += length;
+        if (*text == '\n') ++text;
+    }
+    return top;
+}
+
+void message_show(const char *text)
+{
+    host_log("MESSAGE %s\n", text);
+    host_log_sync();
+    if (!pixels) return;
+    stop = 1;
+    if (thread >= 0) sceKernelWaitThreadEnd(thread, NULL, NULL);
+    for (uint32_t i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; ++i) pixels[i] = 0xFF000000u;
+    draw_text("POSTAL 2 cannot start", 50, 0x3030E0);       /* blue, green, red */
+    draw_text(text, 110, 0xE8E8E8);
+    draw_text("Press any button to close.", SCREEN_HEIGHT - 70, 0xA0A0A0);
+    const uint32_t any = SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE | SCE_CTRL_START | SCE_CTRL_SELECT;
+    SceCtrlData pad;
+    int released = 0;                       /* the button that started the app may still be down */
+    for (;;) {
+        sceKernelDelayThread(50000);
+        const int down = sceCtrlPeekBufferPositive(0, &pad, 1) > 0 && (pad.buttons & any);
+        if (!down) released = 1;
+        else if (released) return;
+    }
 }

@@ -4,7 +4,50 @@ A native port of POSTAL 2 (Steam PC build, app id 223470) to the PS Vita by stat
 translated to C, compiled for the Vita's ARM processor, and linked with a host that stands in for Windows and Direct3D 8. No emulator runs on the console.
 Players bring their own copy of the game; none of its files, and nothing translated from them, is in this repository.
 
-Work in progress, not ready for players. The levels run, with effects, speech and music (`docs/SOUND.md`). The start of the first level takes 45 to 61 ms a frame with sound; other places and fights take longer (`docs/SPEED.md`).
+> **Work in progress.** This is a very first version for the curious. It is slow in fights, it has glitches, and nobody has played it through to the end yet.
+> Save often.
+
+## What to expect
+
+- About 30 frames a second in quiet places. In the fights that were measured a frame took 37 to 47 ms, which is 21 to 27 frames a second, and there are stutters.
+- A short view: the fog begins at 3 m and ends at 20 m. Performance in the options moves it further away, at the cost of speed.
+- Loading takes long, about a minute to the menu, up to two and a half for the first level, half a minute to a minute between levels.
+- No movies, no multiplayer, no Steam: the Workshop, achievements and Paradise Lost are left out. What one of them opens in the game, the choice of holidays, can still be earned.
+- Known glitches: some objects dissolve or appear at the end of the fog; the fog can look wrong through some windows.
+- The whole campaign has not been played on the Vita. All 49 levels that were tried load there one after another, also the change of day and the statistics at the end; whether every errand can be finished is not known.
+
+## Playing
+
+You need:
+
+- A PS Vita with [HENkaku or h-encore](https://vita.hacks.guide/) and VitaShell, and 4 GB free on its memory card. Tried on one Vita only.
+- The plugin [kubridge](https://github.com/bythos14/kubridge/releases): put `kubridge.skprx` into `ur0:tai`, add the line `ur0:tai/kubridge.skprx` below `*KERNEL` in
+  `ur0:tai/config.txt`, and start the console anew.
+- Sony's shader compiler, `libshacccg.suprx` in `ur0:data`. The app [ShaRKBR33D](https://github.com/Rinnegatamante/ShaRKBR33D/releases) puts it there.
+- Your own copy of POSTAL 2 from [Steam](https://store.steampowered.com/app/223470/POSTAL_2/), version 5100. Other versions, also those of other shops, do not work: the port holds the
+  code of exactly this one.
+
+Then:
+
+1. Install `postal2.vpk` from the [releases](https://github.com/Plastiquewind/Postal2VitaRecomp/releases) with VitaShell.
+2. On the PC, open the game's folder (in Steam: right click on POSTAL 2, Manage, Browse local files). Copy these folders to `ux0:data/postal2/game` on the Vita, over USB or FTP
+   with VitaShell: `Animations`, `KarmaData`, `Maps`, `Music`, `Sounds`, `StaticMeshes`, `System`, `Textures`. That is 3.5 GB. `ux0:data/postal2/game/System/Postal2.exe` must exist then.
+3. Start the app. The first time it checks the game's files and prepares them, which takes a few seconds more. If something is missing, it says what.
+
+Saves and settings are in `ux0:data/postal2/save`. The folder of the game is only read.
+
+| Vita | In the game |
+| --- | --- |
+| Left stick, right stick | Walk, look |
+| R, L | Fire, second attack |
+| Cross, circle, square, triangle | Jump, zipper, use item, hands / last weapon |
+| Left, right, up, down | Previous item, next item, drop item, drop weapon |
+| START, SELECT | Menu, map |
+| Touch screen | Next and previous weapon, crouch, kick; the three dots open: flip off, "Get down!", suicide (R does it, L does not) |
+| Swipe over the back panel | Previous, next weapon |
+| START and SELECT together | Quits at once, without saving |
+
+`docs/CONTROLS.md` has the details. If the game stops, `ux0:data/postal2/log.txt` says where; please add it to a report.
 
 ## What is here
 

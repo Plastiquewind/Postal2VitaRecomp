@@ -1,11 +1,13 @@
 /* Buttons on the touch screen, for what the Vita has no buttons for: previous and next weapon, crouch, kick. To the game they are
- * an Xbox controller's (pad_vita.c). A quick swipe over the back panel changes weapons too. They are there only while the player
+ * an Xbox controller's (pad_vita.c). One more opens a row with what a PC has only on its keyboard: flipping people off, shouting "Get down!"
+ * and suicide. Those are commands to the game's console (corners_act). A quick swipe over the back panel changes weapons too. They are there only while the player
  * walks about, and are drawn over the finished frame, so the game knows nothing of them. Pictures: tools/corner_art.py. */
 #include "objects.h"
 #include "corners.h"
 #include "d3d8.h"
 #include "far_ticks.h"
 #include "input.h"
+#include "phases.h"
 #include "corner_art.h"
 #include <strings.h>
 
@@ -15,21 +17,28 @@
 #define SWIPE_TIME 300000u                  /* within so many microseconds */
 #define PRESS_TIME 120000u                  /* a swipe holds the button so long */
 #define LIT_TIME 200000u                    /* a touched button is lit at least so long */
+#define OPEN_TIME 4000000u                 /* the row closes by itself after so long */
 #define RADAR 0.9f                          /* width of the radar on the screen for each unit of RadarSize */
 #define PAWN 0x268u                         /* AController */
 #define ACTORS 0x2Cu                        /* ULevel; the first actor is the level's LevelInfo */
-enum { PREVIOUS, NEXT, CROUCH, KICK, BUTTONS, FINGERS = 8, TRAIL = 32 };
+enum { PREVIOUS, NEXT, CROUCH, KICK, MORE, FLIP_OFF, GET_DOWN, SUICIDE, BUTTONS, LENSES = 8, CROSS = 10, FINGERS = 8, TRAIL = 32 };
 
 const uint8_t (*const corners_hints)[16384] = corner_hints;
 
-static const uint16_t meaning[BUTTONS] = {PAD_LB, PAD_RB, PAD_LEFT_STICK, PAD_RIGHT_STICK};
+static const uint16_t meaning[BUTTONS] = {PAD_LB, PAD_RB, PAD_LEFT_STICK, PAD_RIGHT_STICK};       /* the others have none */
+static const char *const commands[BUTTONS] = {[FLIP_OFF] = "MiddleFinger", [GET_DOWN] = "DudeShoutGetDown", [SUICIDE] = "Suicide"};
 /* The weapons are in a column right above crouch, where the left thumb is anyway: next on top, previous below it. The lowest drips end 39 pixels above the screen's edge. */
-static struct { float x, y; } place[BUTTONS] = {{62, 345}, {62, 229}, {62, 461}, {898, 461}};
+static struct { float x, y; } place[BUTTONS] = {{62, 345}, {62, 229}, {62, 461}, {898, 461}, {62, 113}, {190, 113}, {318, 113}, {446, 113}};
 static int shown;                           /* the player can use them now */
 static uint32_t held;                       /* the controller's buttons */
+static uint64_t open_until;                 /* 0: the row is closed */
+static int chosen;                          /* one of the row, for corners_act; 0 none */
 static enum { WEAPONS, CAMERA, SCOPE } use; /* what the two weapon buttons do now */
 /* The game has "previous weapon" zoom a scope in, but the camera around a dying player out. Here the lower one always zooms out. */
 static uint16_t button_of(int i) { return meaning[use == SCOPE && i <= NEXT ? NEXT - i : i]; }
+
+/* The row is there only while it is open, and nothing of it while the player dies. */
+static int is_there(int i) { return i < MORE || (use != CAMERA && (i == MORE || open_until)); }
 
 /* ---- fingers */
 typedef struct {
@@ -47,6 +56,7 @@ static int button_at(float x, float y)
     int best = -1;
     float least = REACH * REACH;
     for (int i = 0; i < BUTTONS; ++i) {
+        if (!is_there(i)) continue;
         const float a = x - place[i].x, b = y - place[i].y, d = a * a + b * b;
         if (d < least) { least = d; best = i; }
     }
@@ -84,6 +94,9 @@ void corners_touch(int on_back, const corners_finger *now, int count, uint64_t w
             f->down = 1; f->id = now[k].id; f->button = -1; f->swiped = 0; f->steps = 0;
             if (!on_back && shown) f->button = button_at(now[k].x, now[k].y);
             if (f->button == CROUCH) { crouching = !crouching; f->button = -1; }
+            if (f->button == MORE) open_until = open_until ? 0 : host_ticks_us() + OPEN_TIME;
+            if (f->button > MORE) { chosen = f->button; open_until = 0; }
+            if (f->button >= MORE) f->button = -1;
             if (f->button >= 0) tapped |= 1u << f->button;
         }
         if (!on_back || f->swiped) continue;
@@ -118,6 +131,14 @@ void corners_pressed(uint32_t buttons)
 {
     held = buttons;
     if (shown && buttons & PAD_A) crouching = 0;            /* a jump */
+}
+
+/* The game's thread between two updates (window.c) */
+void corners_act(void)
+{
+    const int now = chosen;
+    chosen = 0;
+    if (now && shown) phases_command(commands[now]);
 }
 
 /* ---- the game */
@@ -234,6 +255,7 @@ static int use_now(uint32_t player)
 
 /* The game's thread looks at the game; the one that draws takes the triangles from here. */
 static d3d8_corner corners[BUTTONS][6];
+static uint32_t quads;
 static int failed;
 void corners_look(void)
 {
@@ -241,32 +263,36 @@ void corners_look(void)
     static uint32_t last_level, loads;
     uint32_t level = 0;
     const uint32_t player = far_ticks_player(&level);
-    if (level != last_level || loads != host_level_loads) { crouching = 0; last_level = level; loads = host_level_loads; }
+    if (level != last_level || loads != host_level_loads) { crouching = chosen = 0; open_until = 0; last_level = level; loads = host_level_loads; }
     shown = !failed && playing(level, player);
-    if (!shown) return;
+    if (!shown) { open_until = 0; return; }
     /* The radar fills the lower right corner when it is there: kick goes to the left of it. */
     place[KICK].x = radar_size_at && MEM8(player + radar_at) ? 960 - RADAR * MEMF(player + radar_size_at) - SIDE / 2 - 6 : 898;
 
     use = use_now(player);
     if (use == CAMERA) crouching = 0;
     const uint64_t now = host_ticks_us();
+    if (use == CAMERA || now >= open_until) open_until = 0;
+    quads = 0;
     for (int i = 0; i < BUTTONS; ++i) {
+        if (!is_there(i)) continue;
         if (held & button_of(i)) lit_until[i] = now + LIT_TIME;
-        const int lit = now < lit_until[i];
-        const int which = use != WEAPONS && i <= NEXT ? 4 + i : i;
-        const float half = SIDE / 2 * (lit ? 1.18f : 1), u = (float)(which % 4) / 4, w = which >= 4 ? .5f : 0;
+        const int lit = now < lit_until[i] || (i >= MORE && open_until);
+        const int which = use != WEAPONS && i <= NEXT ? LENSES + i : i == MORE && open_until ? CROSS : i;
+        const float half = SIDE / 2 * (i > MORE ? 1.09f : lit ? 1.18f : 1), u = (float)(which % 4) / 4, w = (float)(which / 4) / 4;
         const uint32_t color = lit ? 0xFFFFFFFFu : 0x80FFFFFFu;
         for (int k = 0; k < 6; ++k) {
             static const uint8_t right[6] = {0, 1, 0, 0, 1, 1}, low[6] = {0, 0, 1, 1, 0, 1};
-            corners[i][k] = (d3d8_corner){place[i].x + (right[k] ? half : -half) - .5f, place[i].y + (low[k] ? half : -half) - .5f, 0, 1, color,
-                                    u + (right[k] ? .25f : 0), w + (low[k] ? .5f : 0)};
+            corners[quads][k] = (d3d8_corner){place[i].x + (right[k] ? half : -half) - .5f, place[i].y + (low[k] ? half : -half) - .5f, 0, 1, color,
+                                    u + (right[k] ? .25f : 0), w + (low[k] ? .25f : 0)};
         }
+        ++quads;
     }
 }
 void corners_draw(void)
 {
     static d3d_texture *picture;
     if (!shown) return;
-    if (!picture && !(picture = d3d8_picture(512, 256, F_DXT5, corner_icons[0]))) { failed = 1; return; }
-    d3d8_overlay(picture, corners[0], 2 * BUTTONS);
+    if (!picture && !(picture = d3d8_picture(512, 512, F_DXT5, corner_icons[0]))) { failed = 1; return; }
+    d3d8_overlay(picture, corners[0], 2 * quads);
 }
