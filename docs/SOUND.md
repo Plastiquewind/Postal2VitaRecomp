@@ -67,6 +67,15 @@ fails, sound stays on the third processor as before. `-threecores` on the comman
 The likely reason for the gain, not measured by itself: the helpers on the third processor no longer wait for the mixer. A mix itself takes longer on the fourth, 5.7 ms instead of 4.9 with 64 voices. While the two took turns
 none took longer than the 23 ms of a buffer. Before that, one of some 2,150 on the fourth did, with 23.7 ms; its cause was not looked for.
 
+**Long mixes on the fourth.** In two of six later starts (run 245) one stretch of 430 mixes had two that were late, the longest 90 and 100 ms: a gap that can be heard. Both stretches lie around the time when the test
+went to the home screen and back, so the system's own work there is the likely cause, which was not proved. In 143 older logs with sound on the third processor, 2,016 stretches, none took over 20 ms.
+
+**What does not belong there** (runs 245 and 246, taken out again):
+
+- The threads that read ahead and write saves. Three starts each way in turn: reading `suburbs-2` took 38.5 to 38.7 s instead of 37.9 to 38.1 on the renderer's processor, which rests then, and the
+  autosave of `suburbs-3` 14.6 to 14.7 s instead of 14.4. The start of the app took the same, 77 to 79 s.
+- The thread that writes the log and keeps the console awake: 27.18 ms a frame instead of 27.04, slower in 12 of 17 rounds, in `suburbs-2` when quiet. That is no gain, and hardly a loss.
+
 Not tested: a console without CapUnlocker, films, other levels, and how it sounds to the ear, as the run was silent.
 
 ## Tests
