@@ -596,6 +596,8 @@ static thing_kept thing[THINGS];
 static struct { uint32_t mesh, skin, first, count; float reach; } model[MODELS];
 static uint16_t model_piece[MODEL_PIECES];
 static struct { uint16_t model, lit; uint32_t ambient, in_view; float reach, world[16]; } shown[SHOWN];
+static void puff_new(uint32_t actor);
+static uint32_t puffs;
 static uint32_t things, models, model_pieces, shown_things, split, things_in_view, thing_draws, things_noted;
 static uint64_t things_time;
 static uint32_t level_noted;
@@ -654,7 +656,7 @@ static void things_note(uint32_t level)
         of.skins = object_variable("Actor", "Skins");
     }
     const uint32_t list = MEM32(level + 0x2C), count = MEM32(level + 0x30);
-    for (uint32_t i = 2; i < count; ++i) thing_new(MEM32(list + 4 * i), 0);
+    for (uint32_t i = 2; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); }
     things_noted = 1; level_noted = level;
 }
 static void things_find_models(void)
@@ -1232,9 +1234,9 @@ static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
     float eye[3];
     for (int k = 0; k < 3; ++k) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
     /* new ones come at the end of the list; a part of the rest is looked through in each frame, for those that got a mesh later */
-    for (uint32_t i = count_before < count ? count_before : count; i < count; ++i) thing_new(MEM32(list + 4 * i), 0);
+    for (uint32_t i = count_before < count ? count_before : count; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); }
     count_before = count;
-    for (uint32_t i = 0; i < 64; ++i) { if (++next >= count) next = 2; if (next < count) thing_new(MEM32(list + 4 * next), 0); }
+    for (uint32_t i = 0; i < 64; ++i) { if (++next >= count) next = 2; if (next < count) { thing_new(MEM32(list + 4 * next), 0); puff_new(MEM32(list + 4 * next)); } }
     shown_things = 0; learning = 0; ++frame_number;
     for (uint32_t i = 0; i < things; ++i) {
         thing_kept *t = &thing[i];
@@ -1266,6 +1268,79 @@ static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
         host_log("WORLD objects: %u known, %u near, %u written down, %u without a model, in %u us a frame\n", (unsigned)things, (unsigned)(looked / 200), (unsigned)(copied / 200), (unsigned)(without / 200), (unsigned)(time / 200));
         frames = looked = without = copied = 0; time = 0;
     }
+}
+/* ---- smoke, blood, fire and other particles
+ * The game draws them itself, over the world from here and before weapon and HUD, each as its scene would (984788xx, 98476FF0): the farthest first. The world on the
+ * screen was drawn with the camera of the update before, so they are placed with that one. */
+#define PUFFS 512u
+#define SPRITE 1u
+#define PARTICLES 10u
+#define FLUID 12u
+#define OBJECT_DRAW 0x9822113Bu             /* FDynamicActor.(scene, lights, renderer) */
+#define SET_TRANSFORM 0x38u                 /* methods of the renderer: (which, matrix) */
+#define SET_CULLING 0x1Cu
+static struct { uint32_t actor, number; } puff[PUFFS];
+static int is_puff(uint32_t a) { const uint32_t as = MEM8(a + DRAWN_AS); return as == PARTICLES || as == SPRITE || as == FLUID; }
+static void puff_new(uint32_t a)
+{
+    if (!a || !is_puff(a) || puffs == PUFFS) return;
+    if (MEM8(a + DRAWN_AS) == SPRITE && MEM32(a + of.hidden) & of.hidden_bit) return;       /* hundreds that only the editor shows: lamps, places to walk to */
+    const uint32_t number = MEM32(a + 4);
+    for (uint32_t i = 0; i < puffs; ++i) if (puff[i].number == number) { puff[i].actor = a; return; }
+    puff[puffs].actor = a; puff[puffs++].number = number;
+}
+static void camera_set(uint32_t to, uint32_t which, const float *matrix)
+{
+    uint32_t a[17] = {which};
+    memcpy(a + 1, matrix, 64);
+    g_ecx = to;
+    guest_call(MEM32(MEM32(to) + SET_TRANSFORM), 17, a, 1);
+}
+void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
+{
+    static uint32_t record[256][0x24] __attribute__((aligned(16)));
+    static uint32_t frames, drawn, most;
+    static uint64_t time;
+    const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx, objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
+    const uint64_t began = host_ticks_us();
+    struct { float depth; uint32_t record; } list[256], x;
+    const float *v = c->view, end = c->fog.end > 0 ? c->fog.end : 65536;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < puffs && n < 256; ++i) {
+        const uint32_t a = puff[i].actor;
+        if (puff[i].number >= last || MEM32(objects + 4 * puff[i].number) != a || MEM32(a + of.gone) & of.gone_bit) { puff[i--] = puff[--puffs]; continue; }
+        if (MEM32(a + of.hidden) & of.hidden_bit || !is_puff(a)) continue;
+        g_ecx = scene;
+        if (!guest_call(method(scene, FILTER), 1, &a, 1)) continue;
+        g_ecx = ADDRESS(record[n]);
+        guest_call(DRAWN_ACTOR, 1, &a, 1);
+        const float *ball = (const float *)(const void *)&record[n][0x64 / 4];
+        const float depth = ball[0] * v[2] + ball[1] * v[6] + ball[2] * v[10] + v[14];
+        if (depth - ball[3] > end || depth + ball[3] < 0) continue;
+        list[n].depth = depth; list[n].record = ADDRESS(record[n]); ++n;
+    }
+    for (uint32_t i = 1; i < n; ++i) { uint32_t k = i; for (x = list[i]; k && list[k - 1].depth < x.depth; --k) list[k] = list[k - 1]; list[k] = x; }
+    if (n) {
+        g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
+        camera_set(to, 1, c->view); camera_set(to, 2, c->projection);
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t turned = 0.0f > MEMF(scene + 0x1B4) * MEMF(list[i].record + 0x44), a[3] = {scene, 0, to};
+            g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
+            g_ecx = to; guest_call(MEM32(MEM32(to) + SET_CULLING), 1, &turned, 1);
+            g_ecx = list[i].record; guest_call(OBJECT_DRAW, 3, a, 1);
+            g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
+        }
+        g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
+    }
+#ifndef __vita__
+    uint32_t near = 0;
+    for (uint32_t i = 0; i < puffs; ++i) near += !(MEM32(puff[i].actor + of.hidden) & of.hidden_bit);
+    host_log("WORLD particles: %u known, %u not hidden, %u drawn; camera %g %g %g\n", (unsigned)puffs, (unsigned)near, (unsigned)n, (double)v[12], (double)v[13], (double)v[14]);
+#endif
+    g_eax = eax; g_ecx = ecx; g_edx = edx;
+    drawn += n; time += host_ticks_us() - began;
+    if (n > most) most = n;
+    if (++frames == 200) { host_log("WORLD particles: %u known, %u drawn a frame, at most %u, in %u us\n", (unsigned)puffs, (unsigned)(drawn / 200), (unsigned)most, (unsigned)(time / 200)); frames = drawn = most = 0; time = 0; }
 }
 /* For the game's thread, before each drawing of the main scene. */
 void world_test_scene(world_camera *c, uint32_t scene)
@@ -1309,7 +1384,7 @@ static void frame_over(void)
         memset(all->table, 0, sizeof all->table);
         pieces = looks = places = own_used = lits = 0;
     }
-    if (!ready) { things = things_noted = folks = 0; memset(known, 0, sizeof known); }
+    if (!ready) { things = things_noted = folks = puffs = 0; memset(known, 0, sizeof known); }
     draws = 0;
 }
 
@@ -1544,6 +1619,7 @@ void world_test_go(const world_camera *c)
     sceKernelSignalSema(go, 1);
 }
 int world_test_inside(void) { return inside; }
+const world_camera *world_test_camera(void) { return &at; }
 void world_test_draw_over(int without_scene)
 {
     if (inside && without_scene) d3d8_show();
@@ -1565,29 +1641,55 @@ void world_test_wait(void)
 void world_test_present(void) { frame_over(); }
 int world_test_ready(void) { return ready && pieces; }
 #else
-/* On a PC, to look at it: with P2_OURS, all from that number on are drawn over by the test. */
+/* On a PC, to look at it: with P2_OURS, all from that number on are drawn over by the test. With P2_PAIR="FOLDER,EVERY" one frame in so many is drawn as the game does,
+ * from here without particles, and from here with them, all at the same moment of the game: NUMBER_game.ppm, NUMBER_bare.ppm, NUMBER_ours.ppm. */
 static world_camera of_scene;
+#include <stdio.h>
+void soft3d_shot(const char *name);
+static void pair_save(const char *kind)
+{
+    char folder[200] = "", name[260];
+    const d3d_surface *t = d3d8_state.target;
+    const uint32_t w = t->texture->width, h = t->texture->height, row = d3d_row(t->texture->o.format, w);
+    const uint8_t *p = t->texture->data + t->face * t->texture->size + t->texture->offset[t->level];
+    sscanf(getenv("P2_PAIR"), "%199[^,]", folder);
+    snprintf(name, sizeof name, "%s/%04u_%s.ppm", folder, (unsigned)d3d8_frames, kind);
+    FILE *f = fopen(name, "wb");
+    if (!f) { host_log("PAIR cannot write %s\n", name); return; }
+    fprintf(f, "P6 %u %u 255\n", (unsigned)w, (unsigned)h);
+    for (uint32_t y = 0; y < h; ++y) for (uint32_t x = 0; x < w; ++x) { const uint8_t *c = p + y * row + 4 * x; fputc(c[2], f); fputc(c[1], f); fputc(c[0], f); }
+    fclose(f);
+}
+static int pair_due(uint32_t frame)
+{
+    const char *every = getenv("P2_PAIR") ? strchr(getenv("P2_PAIR"), ',') : NULL;
+    return every && frame > 12 && frame % (uint32_t)atoi(every + 1) == 0;
+}
 void __real_sub_984774B0(void);
 void second_core_wait(void);
 void __wrap_sub_984774B0(void);
 void __wrap_sub_984774B0(void)
 {
-    const uint32_t scene = MEM32(g_esp + 4);
+    const uint32_t scene = MEM32(g_esp + 4), to = MEM32(g_esp + 8);
     if (!MEM32(scene + 8)) world_test_scene(&of_scene, scene);
     __real_sub_984774B0();
-    if (!MEM32(MEM32(g_esp) + 8)) { second_core_wait(); world_test_learnt(); }
+    if (MEM32(scene + 8)) return;
+    second_core_wait(); world_test_learnt();
+    if (ready && pair_due(d3d8_frames)) {
+        pair_save("game");
+        textures_load(); world_test_draw_all(&of_scene); pair_save("bare");
+        world_test_particles(scene, to, &of_scene); second_core_wait(); pair_save("ours");
+    }
+    if (ready && d3d8_frames >= 10 && getenv("P2_OURS") && (int)d3d8_frames >= atoi(getenv("P2_OURS"))) {
+        textures_load();
+        world_test_draw_all(&of_scene);
+        if (!getenv("P2_NO_PARTICLES")) world_test_particles(scene, to, &of_scene);
+    }
 }
 void world_test_present(void)
 {
     frame_over();
-    if (d3d8_frames >= 10 && getenv("P2_OURS") && (int)d3d8_frames >= atoi(getenv("P2_OURS"))) {
-        const uint32_t before = sums.draws;
-        if (d3d8_frames == 10) host_log("WORLD fog %06X %g to %g; sky %d at %g %g %g, fog %06X %g to %g\n", (unsigned)of_scene.fog.color, (double)of_scene.fog.start, (double)of_scene.fog.end, of_scene.sky,
-            (double)of_scene.sky_at[0], (double)of_scene.sky_at[1], (double)of_scene.sky_at[2], (unsigned)of_scene.sky_fog.color, (double)of_scene.sky_fog.start, (double)of_scene.sky_fog.end);
-        textures_load();
-        world_test_draw_all(&of_scene);
-        host_log("WORLD frame %u: %u draws of ours, %u for the sky, %u triangles, %u looks\n", (unsigned)d3d8_frames, (unsigned)(sums.draws - before), (unsigned)sums.sky, (unsigned)sums.triangles, (unsigned)sums.looks);
-    }
+    if (pair_due(d3d8_frames) || pair_due(d3d8_frames + 1)) soft3d_shot("pair");       /* pictures are only drawn when one is wanted */
 }
 #endif
 #endif

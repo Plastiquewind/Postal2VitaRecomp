@@ -1209,7 +1209,7 @@ nothing, as the player was never moved. In the street a frame that the game draw
 **Parked on 31 December.** The user saw many more glitches, and the first release goes out with the game's own drawing. This renderer is only in builds with `P2_WORLD=1`. Open when it is taken up again: the fault of run 199
 (status 000000F5 at C0A5BA6D, not traced), a crash at the third of six places in a first sweep on the PC that compares the same frame in both ways of drawing (not traced, may be the sweep's own), and what follows.
 
-**Still missing:** particles, marks on walls, shadows. **Not handled:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away.
+**Still missing at that time:** particles (added on 1 January, see the end of this file), marks on walls, shadows. **Not handled:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away.
 No other level was tried, and no crowd or dead body was looked at closely.
 
 ## Fog at 20 m, and people behind it (run 200, 31 December)
@@ -1364,3 +1364,25 @@ Stretches of 150 frames with at least 4 shots, all parts timed, which makes ever
 
 None of the slow frames of run 250b listed a sound read from the card. What is left in them, in this order: a shot (20 ms on average in 39 of 61 frames, at most 28, spread over many scripts), police who look for a way
 (`RunToTarget`, 22 to 39 ms, 9 frames), and the clean-up of dead actors (18 to 59 ms, 3 frames; part of that is the measuring build, which does it twice to compare).
+
+## The renderer of our own, taken up again: particles (runs 251 and 252, 1 January 2027)
+
+Still only in builds with `P2_PHASES=1 P2_WORLD=1`. The fault of run 199 did not come back in these two runs, which were fights at one place; the user asked not to look for it unless it does. The symbols of both builds are kept.
+
+**Particles.** Smoke, fire, blood and glass are drawn by the game itself, over the world from here and before weapon and HUD (`world_test_particles`). Emitters, sprites and fluids are kept in a list; those that may be seen are drawn with
+the game's own function for one object, the farthest first, with the camera of the world on the screen, which is one update old.
+
+On the PC `P2_ENV="P2_PAIR=FOLDER,EVERY"` with `--draw` now draws one frame in so many three ways at the same moment of the game. Runs that are compared with each other differ by chance, as fire does. At the start of `suburbs-3` after a car blew up, 9.8 % of the pixels
+differed from the game's by more than 16 of 255 without particles and 1.8 % with them; this is one frame. What is left there: a flying part of the car, whose mesh was new and has to be learnt from a frame of the game, and hills beyond the end of the fog, which are drawn from here and not by the game.
+
+`do trial 23` on the Vita, `suburbs-3`, averages of the rounds, ours faster in every round:
+
+| run | quiet street, as now and new | fight with the pistol, as now and new |
+|---|---|---|
+| 251, without particles; fog 36 to 40 m when quiet, 20 m in the fight | 39.0 and 20.3 ms, 4 rounds | 38.8 and 27.0 ms, 11 rounds |
+| 252, with particles; fog held at 34 m | 38.0 and 21.7 ms, 4 rounds | 52.5 and 31.6 ms, 8 rounds |
+
+The fog moves out while frames are quick, so in run 251 both ways drew farther than the game does in play: 39 ms is not what the quiet street takes now (29.6 ms in run 244). In run 252 `do keep fog 1` held it.
+Particles cost the game's thread 0.9 to 1.4 ms for 5 to 8 of them. The copy of what moves costs 2.2 to 6.3 ms in the fight and is the next thing to make cheaper. The pictures of run 252 show the broken window, the glass, the blood and the dead body.
+
+Marks and shadows made by projectors are off in the port anyway (`bUseProjectors=False`). **Open:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, other levels, crowds.

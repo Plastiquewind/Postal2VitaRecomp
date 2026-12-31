@@ -893,6 +893,9 @@ static void run(int part, recomp_func_t original)
     }
 #endif
     if (part == PART_sub_984774B0 && no_scene) {
+#ifdef WORLD_TEST
+        if (!scene_done && world_on && world_test_inside() && !MEM32(ARG(0) + 8)) world_test_particles(ARG(0), ARG(1), world_test_camera());
+#endif
         if (!scene_done) scene_out();
         scene_done = 1; g_esp += 4; return;
     }
