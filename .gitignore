@@ -15,3 +15,6 @@ __pycache__/
 *.o
 *.bin
 *.log
+# Notes for ourselves.
+docs/OTHER_PORT.md
+PLAN.local.md
