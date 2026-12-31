@@ -7,6 +7,9 @@ Players bring their own copy of the game; none of its files, and nothing transla
 > **Work in progress.** This is a very first version for the curious. It is slow in fights, it has glitches, and nobody has played it through to the end yet.
 > Save often.
 
+This is an unofficial fan project, not affiliated with or endorsed by Running With Scissors or the other rights holders of POSTAL 2. The game and its content belong to
+their respective owners.
+
 ## What to expect
 
 - About 30 frames a second in quiet places. In the fights that were measured, in four levels, a frame took 27 to 45 ms on average, which is 22 to 37 frames a second, with stutters of up to 0.1 s.
@@ -29,7 +32,7 @@ You need:
 
 Then:
 
-1. Install `postal2.vpk` from the [releases](https://github.com/Plastiquewind/Postal2VitaRecomp/releases) with VitaShell.
+1. Install `postal-2-0.1.0.vpk` from the [releases](https://github.com/Plastiquewind/Postal2VitaRecomp/releases) with VitaShell.
 2. On the PC, open the game's folder (in Steam: right click on POSTAL 2, Manage, Browse local files). Copy these folders to `ux0:data/postal2/game` on the Vita, over USB or FTP
    with VitaShell: `Animations`, `KarmaData`, `Maps`, `Music`, `Sounds`, `StaticMeshes`, `System`, `Textures`. That is 3.5 GB. `ux0:data/postal2/game/System/Postal2.exe` must exist then.
 3. Start the app. The first time it checks the game's files and prepares them, which takes a few seconds more. If something is missing, it says what.
