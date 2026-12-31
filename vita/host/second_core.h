@@ -6,6 +6,7 @@ void second_core_install(void);
 /* The game's thread is about to use something both threads use (files): waits until the renderer has done all it was given. */
 extern uint32_t second_core_off;            /* set: the game's thread draws, from the next drawing on */
 extern uint32_t second_core_on;             /* between the start and the end of a drawing */
+extern uint32_t second_core_trails;         /* after it, while the renderer still ends that drawing */
 void second_core_wait(void);
 /* What the renderer is given in place of the engine's vertices and indices: it answers as they would. */
 typedef struct {
@@ -23,5 +24,5 @@ extern uint32_t stand_in_vertices[8], stand_in_indices[5];      /* their tables 
  * With P2_TRIAL_GAME it is about the game's own clock readings, else about the renderer. */
 extern uint32_t renderer_trial;
 #endif
-static inline void second_core_finish(void) { if (second_core_on) second_core_wait(); }
+static inline void second_core_finish(void) { if (second_core_on | second_core_trails) second_core_wait(); }
 #endif

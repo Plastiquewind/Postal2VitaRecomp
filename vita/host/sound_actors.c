@@ -119,6 +119,7 @@ void __wrap_sub_98AF7B70(void)
     last = now; left_out = 0; in_level = host_level_loads; viewport = ARG(0);
     __real_sub_98AF7B70();
 #ifdef PHASES
+    { extern uint32_t second_core_on; static int said; if (said < 3) { ++said; host_log("SOUND UPDATE: the renderer is %s\n", second_core_on ? "at work" : "through"); } }
     /* what the two ways of sound_update.c take, for a trial */
     static uint32_t us[2], most[2], times[2];
     const uint32_t took = (uint32_t)(host_ticks_us() - now), way = sound_update_as_before || sound_range_last;

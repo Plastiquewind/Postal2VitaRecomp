@@ -232,25 +232,24 @@ static int use_now(uint32_t player)
     return scoped && MEM32(weapon + MEM32(zoomed + 0x48)) & MEM32(zoomed + 0x6C) ? SCOPE : WEAPONS;     /* its place and its bit */
 }
 
-void corners_draw(void)
+/* The game's thread looks at the game; the one that draws takes the triangles from here. */
+static d3d8_corner corners[BUTTONS][6];
+static int failed;
+void corners_look(void)
 {
     static uint64_t lit_until[BUTTONS];
-    static d3d_texture *picture;
-    static int failed;
     static uint32_t last_level, loads;
     uint32_t level = 0;
     const uint32_t player = far_ticks_player(&level);
     if (level != last_level || loads != host_level_loads) { crouching = 0; last_level = level; loads = host_level_loads; }
     shown = !failed && playing(level, player);
     if (!shown) return;
-    if (!picture && !(picture = d3d8_picture(512, 256, F_DXT5, corner_icons[0]))) { failed = 1; return; }
     /* The radar fills the lower right corner when it is there: kick goes to the left of it. */
     place[KICK].x = radar_size_at && MEM8(player + radar_at) ? 960 - RADAR * MEMF(player + radar_size_at) - SIDE / 2 - 6 : 898;
 
     use = use_now(player);
     if (use == CAMERA) crouching = 0;
     const uint64_t now = host_ticks_us();
-    d3d8_corner v[BUTTONS][6];
     for (int i = 0; i < BUTTONS; ++i) {
         if (held & button_of(i)) lit_until[i] = now + LIT_TIME;
         const int lit = now < lit_until[i];
@@ -259,9 +258,15 @@ void corners_draw(void)
         const uint32_t color = lit ? 0xFFFFFFFFu : 0x80FFFFFFu;
         for (int k = 0; k < 6; ++k) {
             static const uint8_t right[6] = {0, 1, 0, 0, 1, 1}, low[6] = {0, 0, 1, 1, 0, 1};
-            v[i][k] = (d3d8_corner){place[i].x + (right[k] ? half : -half) - .5f, place[i].y + (low[k] ? half : -half) - .5f, 0, 1, color,
+            corners[i][k] = (d3d8_corner){place[i].x + (right[k] ? half : -half) - .5f, place[i].y + (low[k] ? half : -half) - .5f, 0, 1, color,
                                     u + (right[k] ? .25f : 0), w + (low[k] ? .5f : 0)};
         }
     }
-    d3d8_overlay(picture, v[0], 2 * BUTTONS);
+}
+void corners_draw(void)
+{
+    static d3d_texture *picture;
+    if (!shown) return;
+    if (!picture && !(picture = d3d8_picture(512, 256, F_DXT5, corner_icons[0]))) { failed = 1; return; }
+    d3d8_overlay(picture, corners[0], 2 * BUTTONS);
 }

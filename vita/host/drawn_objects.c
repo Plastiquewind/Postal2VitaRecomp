@@ -42,13 +42,14 @@ int drawn_objects_original;                 /* leaves all to the original (phase
 /* The record */
 #define KEPT_FROM 4u
 #define KEPT 0x70u
+#define BALL 0x64u
 #define LIGHT 0x74u
 #define SEEN 0x78u
 #define CLEAR 0x7Cu
 
 typedef struct { uint32_t object, loads, mesh, place[6], size[7]; } key;
-typedef struct { key from; uint32_t made[KEPT / 4]; } entry;
-#define ENTRIES 512u                        /* pairs of neighbours; 80 KB */
+typedef struct { key from; uint32_t made[KEPT / 4], clear; } entry;
+#define ENTRIES 2048u                       /* pairs of neighbours, 360 KB. A shop has 300 such objects in view: of 512 entries many threw each other out */
 static entry kept[ENTRIES];
 
 static inline uint32_t call(uint32_t function, int count, const uint32_t *arguments) { return guest_call(function, count, arguments, 0); }
@@ -142,6 +143,17 @@ static int plain(uint32_t object, key *k)
     return 1;
 }
 
+/* The ball of an object as it was made last (an address), or 0 if that is not known or the object is see-through. */
+uint32_t drawn_object_ball(uint32_t object);
+uint32_t drawn_object_ball(uint32_t object)
+{
+    key now;
+    const entry *e = &kept[((object * 0x9E3779B1u) >> 21) & ~1u];
+    if (e->from.object != object && (++e)->from.object != object) return 0;
+    if (e->clear || !plain(object, &now) || memcmp(&e->from, &now, sizeof now)) return 0;
+    return ADDRESS(e->made) + BALL - KEPT_FROM;
+}
+
 #ifdef DRAWN_OBJECTS_CHECK
 static void compare(uint32_t record, const uint32_t before[32])
 {
@@ -160,7 +172,7 @@ void __wrap_sub_98459420(void)
     const uint32_t record = g_ecx, object = ARG(0);
     key now;
     if (drawn_objects_original || !plain(object, &now)) { __real_sub_98459420(); return; }
-    entry *e = &kept[((object * 0x9E3779B1u) >> 23) & ~1u];
+    entry *e = &kept[((object * 0x9E3779B1u) >> 21) & ~1u];
     if (e->from.object != object && e[1].from.object == object) ++e;
     uint32_t shown;
     if (memcmp(&e->from, &now, sizeof now) || !light(object, &shown)) {
@@ -168,6 +180,7 @@ void __wrap_sub_98459420(void)
         if (e->from.object != object && e->from.object && (e[1].from.loads != host_level_loads || (object & 16))) ++e;
         e->from = now;
         memcpy(e->made, GPTR(record + KEPT_FROM), KEPT);
+        e->clear = MEM32(record + CLEAR);
         return;
     }
     MEM32(record) = object;

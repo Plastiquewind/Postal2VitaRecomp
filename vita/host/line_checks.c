@@ -402,8 +402,37 @@ static sight sights[SIGHTS];
 
 void __real_sub_984026B0(void);
 void __wrap_sub_984026B0(void);
+
+/* The glow around a lamp (9845AFB0) asks in every frame whether the eye sees the lamp, through all that lies between: 14 to 27 lamps in a shop, 114 us each. The
+ * glow comes and goes softly anyway, so an answer holds for 0.1 to 0.15 s, or until the eye has moved by 1.5 m. Only yes or no is wanted. */
+#define GLOW_FLAGS 0x2286u
+int glows_as_before;                        /* the trial in phases.c */
+#ifndef LINE_CHECK_CHECK
+static void glow(void)
+{
+    static struct { uint32_t lamp, loads, answer; uint64_t until; float eye[3]; } glows[256];
+    const uint32_t lamp = ARG(2), at = (lamp * 0x9E3779B1u) >> 24;
+    const float *const eye = (const float *)GPTR(ARG(3));
+    const uint64_t now = host_ticks_us();
+    float d = 0;
+    for (int k = 0; k < 3; ++k) d += (eye[k] - glows[at].eye[k]) * (eye[k] - glows[at].eye[k]);
+    if (glows[at].lamp == lamp && glows[at].loads == host_level_loads && now < glows[at].until && d < 120.0f * 120.0f) {
+        g_eax = glows[at].answer;
+        g_esp += 4 + 0x20;
+        return;
+    }
+    glows[at].lamp = lamp; glows[at].loads = host_level_loads; glows[at].until = now + 100000u + (at & 3) * 16000u;
+    memcpy(glows[at].eye, eye, sizeof glows[at].eye);
+    __real_sub_984026B0();
+    glows[at].answer = g_eax;
+}
+#endif
+
 void __wrap_sub_984026B0(void)
 {
+#ifndef LINE_CHECK_CHECK
+    if (ARG(4) == GLOW_FLAGS && !glows_as_before) { glow(); return; }
+#endif
     const uint32_t level = g_ecx, result = ARG(0), esp = g_esp + 4 + 0x20;
     const uint32_t info = MEM32(MEM32(level + ACTORS));
     if ((ARG(4) & ~0x400u) != SINGLE_FLAGS || (MEM32(level + FLAGS) & 2) || !info || MEMF(g_esp + 24) != 0.0f || MEMF(g_esp + 28) != 0.0f || MEMF(g_esp + 32) != 0.0f ||

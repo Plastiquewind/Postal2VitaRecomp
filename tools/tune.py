@@ -7,6 +7,7 @@
 - copies of memory at once (COPY_AT_ONCE),
 - a memory of the last target at each call through a pointer, in the functions that run (CALLED, remember),
 - the SSE registers in C variables instead of memory (xmm_locals.py),
+- the level's time as it was when the drawing began, in the renderer (drawn_time),
 - no readings of the clock for statistics in the renderer and in often called functions (without_clock).
 
 Both need an analysis of the whole program, made here when it is missing (some minutes) and kept in build/proot/build. The
@@ -185,6 +186,16 @@ static inline uint64_t game_clock(void) { return 0; }
 """
 
 
+# The renderer places moving textures by the level's time (LevelInfo.TimeSeconds). It may still draw while the game's next update sets the new one: it reads
+# the time that held when the drawing began.
+RENDERER_TIME = b"extern uint32_t renderer_time(uint32_t level_info);     /* vita/host/second_core.c */\n"
+
+
+def drawn_time(text, module):
+    new = re.sub(rb"MEM32\((e[a-d]x|e[sd]i) \+ 0x2C4\)", rb"renderer_time(\1)", text) if module == "d3ddrv" else text
+    return new if new == text else re.sub(rb'(/functions\.h"\r?\n)', lambda m: m[1] + RENDERER_TIME, new, count=1)
+
+
 def without_clock(text, module):
     renderer = module == "d3ddrv"
     left_out = STATISTICS.get(module, ())
@@ -222,7 +233,7 @@ def one(job):
         if module in ("core", "engine", "alaudio", "d3ddrv"):
             text = text.replace(label, label + b" { void " + function + b"(void); RECOMP_PUBLISH(0xFFu); " + function + b"(); RECOMP_RELOAD(0xFFu); }")
     text = write_out(elements(text) if module == "alaudio" else text, slots[module])
-    text = remember(without_clock(text, module))
+    text = remember(drawn_time(without_clock(text, module), module))
     target.write_bytes(text)
     return dict(plan.stats), xmm_locals.outline(text, module)
 
@@ -265,7 +276,7 @@ def remember(text):
 
 
 def digest(full):
-    h = hashlib.sha256(" ".join(sorted(full)).encode() + repr((HOOKS, ELEMENTS, SMALL, SMALL_NUMBERS, sorted(NOT_DIRECT))).encode() + SMALL_TEXT.read_bytes() + b"direct, copies, \r" + CALLED.read_bytes() + RENDERER_CLOCK + b"".join(sorted(CLOCK_STAYS)) + GAME_CLOCK + repr(sorted((m, sorted(a)) for m, a in STATISTICS.items())).encode())
+    h = hashlib.sha256(" ".join(sorted(full)).encode() + repr((HOOKS, ELEMENTS, SMALL, SMALL_NUMBERS, sorted(NOT_DIRECT))).encode() + SMALL_TEXT.read_bytes() + b"direct, copies, \r" + CALLED.read_bytes() + RENDERER_CLOCK + b"".join(sorted(CLOCK_STAYS)) + GAME_CLOCK + RENDERER_TIME + repr(sorted((m, sorted(a)) for m, a in STATISTICS.items())).encode())
     h.update((ROOT / "tools/xmm_locals.py").read_bytes())
     for tool in ("call_protocol", "protocol_transform", "x87_locals"):
         h.update((LIFTER / f"tools/{tool}.py").read_bytes())

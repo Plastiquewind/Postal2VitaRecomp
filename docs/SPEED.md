@@ -1263,3 +1263,58 @@ reads old pictures back. The second core needs 14.3 ms now (runs 209 and 210, sa
 step to at most 20 and down again when frames take less than 22 (`speck` in `scene_walk.c`). Things that hang on something that can move, like heads and weapons, stay. In turns (run 214): 61 ms without, 57.6 with 10 pixels, 43.9 with 16; the pictures looked the same.
 The slowest place of `EastMall` is still this shop, with 43.6 ms in the last tour. `Hospital` was measured again before this change was there, the other five with all three.
 In other places something small on the floor or a shelf may vanish some 10 m away while the frame rate is low.
+
+## Fights under 40 ms (runs 218 to 222, 31 December)
+
+**The tail.** Until now the game's thread waited at the end of each drawing (`Viewport::Unlock`) for the renderer on the second core to catch up: about 9 ms in the film shop. Now Unlock and Present go into the ring like the other calls,
+and the renderer ends the picture while the game's next update runs (`second_core.c`). The next Lock waits for it, and so do reading files, loading objects, throwing them away, the end of the game and any other method of the renderer.
+In the first 60 drawings of a level Unlock waits as before. Two calls that come in every frame would have ended the tail early and are answered without waiting: the film over the picture when there is none, and the question for the resolution.
+What the renderer needs crosses as copies, as during the drawing.
+
+**Smaller:** specks are left out before the record of what is drawn of them is made (`scene_walk.c`), and that cache has 2048 entries instead of 512, 360 KB (`drawn_objects.c`). Whether the eye sees a lamp, for its glow, is asked every 0.1 to 0.15 s instead of in every frame (`line_checks.c`).
+
+In turns in the film shop of `EastMall` (6506 132 -5432, looking at 0) while the pistol was fired, new and as before, two rounds each:
+
+| change | trial | ms a frame |
+|---|---|---|
+| the tail (run 220) | 27 | 36.8 / 46.0, 36.8 / 46.5 |
+| specks (run 218) | 25 | 46.8 / 48.1, 47.4 / 48.2 |
+| glows (run 218) | 26 | 47.5 / 46.1, 47.4 / 47.3: no gain there |
+
+Fights with the pistol at the slowest place of each tour, 8 times 100 frames, measuring build. The place is not the same as in the tours before for each level, and people walk about:
+
+| level | before (runs 202 to 215) | run 220 or 222 |
+|---|---|---|
+| `EastMall`, film shop | 51 to 53 | 37.6 to 42.8, the last five at most 37.9 |
+| `suburbs-1` | 41 to 47 | 35.0 to 38.3 |
+| `Greenbelt1` | 40 to 43 | 26.7 to 29.4 |
+| `suburbs-3` | 39 to 42 | 37.5 to 40.6 |
+
+Single frames still take 58 to 99 ms in those fights. The game's thread is the limit now: in the fight of `suburbs-3` the second core has nothing to do for 22 of 39 ms.
+
+**What both use in the tail.** `touch_record.py` with its steps changed to a fight with deaths, in `EastMall` on the PC, 16 drawings: apart from what crosses as copies, counters and the lookup of functions, one word a drawing, `LevelInfo.TimeSeconds`. The renderer places
+moving textures by it, so those of the sky or of water could jump by one update in the middle of a picture. The renderer now gets the time that held when the drawing began (`drawn_time` in `tools/tune.py`, `renderer_time` in `second_core.c`).
+The same recording in `suburbs-3` hit its time limit and gave nothing.
+
+**Also tried on the Vita:** four level changes with five autosaves and two loads of a saved game (run 223, measuring build, some of them in the first drawings of a level), and five minutes of walking and shooting in `suburbs-1` (run 224, normal build, before the time was held; the player spent
+much of it against a rock): no fault.
+
+**Flicker.** The user asked about flicker. `do burst 1` (measuring build) keeps 24 frames in a row. Standing still at four places in `suburbs-1` and `suburbs-3`, with the tail and without, at most 55 of 130,560 pixels differed in one frame only, and slow turns looked steady.
+What the user saw was not found.
+
+## The end of the fog slides (runs 225 to 227, 31 December)
+
+With the fog at 20 m, rocks and trees stand up suddenly against the bright sky; the user noticed. `do survey 1`, the distances in turns, measuring build with the tail, mean frame in ms:
+
+| fog ends at | start of `suburbs-1`, quiet | fight | street of `suburbs-3`, quiet | fight |
+|---|---|---|---|---|
+| 20 m | 22.9 | 27.2 | 28.7 | 40.2 |
+| 25 m | 23.4 | 28.4 | 31.6 | 44.2 |
+| 30 m | 24.9 | 29.9 | 34.5 | 49.1 |
+| 40 m | 29.7 | 35.6 | 38.1 | 52.6 |
+
+No single distance fits both. Now the end moves out by 2 m a second while frames take less than 28.5 ms on average, up to 40 m, and back by 6 m a second when they take more than 32.5, down to 20 m (`fog_slides.c`). It does so only while `GeneralFogEnd` is 1600: a distance chosen in the
+Performance menu, which begins at 40 m, stays. Zones with a fog of their own and the sniper's rifle are left alone. On the PC it is off, so that pictures of two runs can be compared.
+
+Run 227: at the start of `suburbs-1` 40 m at 29.5 ms when quiet, 28 to 33 m at 29 to 30 ms in a fight, 38 m again 15 s later. In the street of `suburbs-3` 21 to 37 m when quiet and 20 m in the fight, which took 36 to 45 ms.
+Things still stand up suddenly where the fog ends, only farther away when there is time for it.

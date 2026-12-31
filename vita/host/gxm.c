@@ -39,7 +39,7 @@ static SceGxmShaderPatcher *patcher;
 /* ---- scenes, and what the chip has finished */
 static volatile unsigned int *finished;     /* the last scene it ended */
 static uint32_t scene = 1;                  /* the one being recorded, or the next */
-static int in_scene;
+static int in_scene, to_screen;             /* to_screen: the scene is drawn into the next screen itself */
 static struct { d3d_texture *target, *depth; uint32_t width, height; int plain; float part; } now;    /* part: of the width and height that is drawn into */
 static uint32_t frame = 1;
 static uint64_t blocked;                    /* what this frame has waited for the chip so far */
@@ -56,6 +56,56 @@ static void scene_wait(uint32_t n)
     sampler_spent[SPENT_WAITING] += began;
     blocked += began;
 }
+
+#ifdef PHASES
+/* How long the chip works, for the tour of a level (survey.c). A thread looks every 200 us which scenes have ended. A scene's time begins when it was handed over, when the
+ * one before it ended, or when the screen it is drawn into was no longer shown, whichever came last: so waiting for the screen does not count as work. */
+#include "phases.h"
+static struct { uint64_t given; int screen; } handed[64];       /* by scene; screen: -1 is none */
+static uint64_t screen_free[SCREENS];       /* since when it is not shown */
+static int watching;
+static uint32_t chip_us, waited_us;         /* sums; they may run over */
+static void chip_given(uint32_t n, int to)
+{
+    handed[n % 64].screen = to;
+    __atomic_store_n(&handed[n % 64].given, host_ticks_us(), __ATOMIC_RELEASE);
+}
+static int chip_watch(SceSize size, void *nothing)
+{
+    (void)size; (void)nothing;
+    uint32_t seen = 0;
+    uint64_t ended = 0;
+    int on = 0;
+    for (;;) {
+        if (!__atomic_load_n(&watching, __ATOMIC_ACQUIRE)) { on = 0; sceKernelDelayThread(20000); continue; }
+        const uint32_t last = *finished;
+        const uint64_t now_us = host_ticks_us();
+        if (!on) { on = 1; seen = last; ended = now_us; }
+        while (seen != last) {
+            ++seen;
+            uint64_t from = __atomic_load_n(&handed[seen % 64].given, __ATOMIC_ACQUIRE);
+            const int to = handed[seen % 64].screen;
+            if (from < ended) from = ended;
+            if (to >= 0) { const uint64_t free = __atomic_load_n(&screen_free[to], __ATOMIC_ACQUIRE); if (from < free) from = free; }
+            if (from < now_us) __atomic_fetch_add(&chip_us, (uint32_t)(now_us - from), __ATOMIC_RELAXED);
+            ended = now_us;
+        }
+        sceKernelDelayThread(200);
+    }
+    return 0;
+}
+void gpu_watch(int on)
+{
+    static SceUID thread = -1;
+    if (on && thread < 0) {
+        thread = CHECK(sceKernelCreateThread("chip watch", chip_watch, 0x10000100 - 12, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL));
+        if (thread >= 0) CHECK(sceKernelStartThread(thread, 0, NULL));
+    }
+    __atomic_store_n(&watching, on, __ATOMIC_RELEASE);
+}
+#else
+#define chip_given(n, to) ((void)0)
+#endif
 
 /* ---- video memory */
 typedef struct block { struct block *next; uint32_t at, size, used, last; } block;     /* last: a freed block's last scene */
@@ -163,6 +213,14 @@ static uint32_t back, front = SCREENS - 1;
  * screen's width and height. */
 int gpu_eighths_fixed;                      /* a test: always this size; 0: as the chip needs it */
 static uint32_t eighths = 8;                /* of the frame being drawn */
+#ifdef PHASES
+void gpu_watched(uint32_t *chip, uint32_t *waited, uint32_t *size)
+{
+    *chip = __atomic_load_n(&chip_us, __ATOMIC_RELAXED);
+    *waited = __atomic_load_n(&waited_us, __ATOMIC_RELAXED);
+    *size = eighths;
+}
+#endif
 static uint8_t *coarse;
 static SceGxmColorSurface coarse_surface;
 static SceGxmTexture coarse_texture;
@@ -177,6 +235,9 @@ static void choose_size(void)
     const uint64_t now_us = host_ticks_us(), whole = now_us - before, waited = blocked;
     const uint32_t old = eighths;
     before = now_us; blocked = 0;
+#ifdef PHASES
+    __atomic_fetch_add(&waited_us, (uint32_t)waited, __ATOMIC_RELAXED);
+#endif
     scene_choose_smallest((uint32_t)(whole < 1000000 ? whole : 1000000));
     if (gpu_eighths_fixed) eighths = (uint32_t)gpu_eighths_fixed;
     else if (whole < 500000) {              /* not after loading */
@@ -195,9 +256,18 @@ static void choose_size(void)
 
 static void show(const void *data)
 {
+#ifdef PHASES
+    static int before = -1;
+    int is = -1;
+    for (int k = 0; k < SCREENS; ++k) if (screen[k] == ((const shown *)data)->memory) is = k;
+#endif
     const SceDisplayFrameBuf buffer = {sizeof buffer, ((const shown *)data)->memory, STRIDE, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, SCREEN_WIDTH, SCREEN_HEIGHT};
     sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
     sceDisplayWaitVblankStart();
+#ifdef PHASES
+    if (before >= 0 && before != is) __atomic_store_n(&screen_free[before], host_ticks_us(), __ATOMIC_RELEASE);
+    before = is;
+#endif
 }
 
 /* ---- images: textures, render targets, depth */
@@ -865,6 +935,7 @@ static void end_scene(void)
     if (!in_scene) return;
     const SceGxmNotification done = {finished, scene};
     in_scene = 0;
+    chip_given(scene, to_screen ? (int)back : -1);
     CHECK(sceGxmEndScene(context, NULL, &done));
     if (mark_count == 256) { scene_wait(ring_mark[mark_first].scene); ring_tail = ring_mark[mark_first].head; mark_first = (mark_first + 1) % 256; --mark_count; }
     ring_mark[(mark_first + mark_count) % 256].scene = scene;
@@ -941,6 +1012,7 @@ static int begin_scene(const d3d_state *s)
                                           small ? &coarse_surface : plain ? &screen_surface[back] : &color->color,
                                           depth ? &surface : NULL)) < 0) return 0;
     in_scene = 1;
+    to_screen = plain && !small;
     told.valid = 0;
     now.target = t; now.depth = z; now.width = t->width; now.height = t->height; now.plain = plain; now.part = (float)part / 8;
     color->drawn = frame;
@@ -1285,6 +1357,28 @@ static void save_picture(const uint8_t *pixels)
     free(out);
 }
 
+#ifdef PHASES
+/* "do burst 1": the next BURST frames, each second pixel each way, are kept in memory and then written to shots/burst.bin, to see what flickers: tools that save one
+ * picture stop the game for so long that two in a row are far apart. */
+enum { BURST = 24, ACROSS = SCREEN_WIDTH / 2, DOWN = SCREEN_HEIGHT / 2 };
+int gpu_burst;
+static void burst(const uint32_t *pixels)
+{
+    static uint32_t *kept, count, times[BURST];
+    if (!kept) { count = 0; if (!(kept = malloc(4 * BURST * ACROSS * DOWN))) { gpu_burst = 0; host_log("BURST no memory\n"); return; } }
+    static uint32_t line[SCREEN_WIDTH];
+    uint32_t *to = kept + count * ACROSS * DOWN;
+    times[count] = (uint32_t)host_ticks_us();
+    for (uint32_t y = 0; y < DOWN; ++y) { memcpy(line, pixels + 2 * y * STRIDE, sizeof line); for (uint32_t x = 0; x < ACROSS; ++x) *to++ = line[2 * x]; }
+    if (++count < BURST) return;
+    sceIoMkdir(FOLDER "shots", 0777);
+    SceUID file = sceIoOpen(FOLDER "shots/burst.bin", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (file >= 0) { sceIoWrite(file, times, sizeof times); sceIoWrite(file, kept, 4 * BURST * ACROSS * DOWN); sceIoClose(file); }
+    free(kept); kept = NULL; gpu_burst = 0;
+    host_log("BURST written\n");
+}
+#endif
+
 /* The game's menu is 1024 x 768 whatever the screen is: such a picture goes to the screen scaled, with its own proportions. */
 static int show_stretched(const SceGxmTexture *from, float wide, float high, float part)
 {
@@ -1299,7 +1393,7 @@ static int show_stretched(const SceGxmTexture *from, float wide, float high, flo
     float (*corner)[5] = ring_new(8 * 20);
     if (!vertex || !fragment || !corner) return 0;
     if (CHECK(sceGxmBeginScene(context, 0, target, NULL, NULL, screen_sync[back], &screen_surface[back], NULL)) < 0) return 0;
-    in_scene = 1;
+    in_scene = to_screen = 1;
     told.valid = 0;
     now.target = now.depth = NULL;
     /* First a black picture over everything, then the game's. */
@@ -1360,6 +1454,9 @@ static void gpu_present_untimed(const d3d_surface *surface)
     if (whole) {
         const shown data = {screen[back]};
         if (gpu_picture_wanted || frame == 60 || frame == 600) { scene_wait(scene - 1); save_picture(screen[back]); gpu_picture_wanted = 0; }
+#ifdef PHASES
+        if (gpu_burst) burst(screen[(back + 1) % SCREENS]);      /* the oldest one, long finished: waiting for the chip here would hide what comes from its being late */
+#endif
         CHECK(sceGxmPadHeartbeat(&screen_surface[back], screen_sync[back]));
         const uint64_t began = host_ticks_us();
         CHECK(sceGxmDisplayQueueAddEntry(screen_sync[front], screen_sync[back], &data));

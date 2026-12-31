@@ -1,6 +1,7 @@
 /* The app on the Vita: starts the game, and writes what went wrong into ux0:data/postal2/log.txt. tools/vita_log.py
  * turns the addresses there into names. */
 #include "shim.h"
+#include "second_core.h"
 #include "d3d8.h"
 #include "input.h"
 #include "phases.h"
@@ -102,6 +103,7 @@ _Noreturn void void_lift_trap(uint32_t address, const char *what)
 
 _Noreturn void host_exit(int code)
 {
+    second_core_finish();                   /* the renderer may still end the last picture */
     memory_line("the game ends");
     leave(code);
 }

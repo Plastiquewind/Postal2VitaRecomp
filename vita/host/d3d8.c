@@ -346,16 +346,24 @@ ANSWER_(dev_SetCursorPosition, 4, 0)
 ANSWER_(dev_ShowCursor, 2, 0)
 METHOD_(dev_Reset, 2) { return reset(ARGP(uint32_t, 1)); }
 uint32_t d3d8_frames;                       /* so far; also for fast_settings.c */
+/* What belongs to the game's thread */
+void d3d8_show_game(void);
+void d3d8_show_game(void)
+{
+    corners_look();
+    blocks_picture();
+    sound_heads_picture();
+}
+/* The picture itself, by the thread that draws. When that is the renderer's, the game's thread did its part when it wrote Present down (second_core.c). */
 void d3d8_show(void);
 void d3d8_show(void)
 {
+    if (ON_MAIN_PROCESSOR) d3d8_show_game();
     if (++d3d8_frames <= 6) files_line("frame");
     corners_draw();
     world_test_present();
     gpu_present(back_buffer);
     if (d3d8_frames == 5) blocks_started();
-    blocks_picture();
-    sound_heads_picture();
 }
 METHOD_(dev_Present, 5)
 {

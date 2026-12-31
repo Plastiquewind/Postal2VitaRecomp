@@ -22,6 +22,8 @@ void scene_walk(void);
 void scene_room(void);
 void scene_fixed_room(uint32_t scene, uint32_t lists, uint32_t room);      /* scene_objects.c: what never moves comes onto a room's list now */
 void scene_fixed_all(uint32_t scene, uint32_t lists);
+uint32_t drawn_object_ball(uint32_t object);                              /* drawn_objects.c */
+int specks_as_before;                       /* the trial in phases.c */
 void scene_fixed_check(uint32_t scene, uint32_t level, uint32_t lists, uint32_t rooms);
 int scene_walk_original;                    /* leaves all to the translated code (phases.c, to compare) */
 
@@ -273,10 +275,33 @@ static int speck(uint32_t object, uint32_t ball, uint32_t eye)
     const float across = 960.0f * MEMF(ball + 12), limit = (float)scene_smallest;       /* at 90 degrees from left to right */
     return across * across < limit * limit * (x * x + y * y + z * z);
 }
+/* Whether an object that may move is such a speck, before the record of what is drawn of it is made, which takes 17 us (drawn_objects.c has its ball from
+ * an earlier frame). The answers hold for four frames, or until the eye has moved by 40 cm: an object that is a speck then is not even looked at. */
+static struct { uint32_t object, round; } specks[OBJECTS];
+static struct { uint32_t number, frame, limit, loads; float eye[3]; } speck_round;
+static uint32_t frame_number;
+static void speck_begin(uint32_t eye)       /* for the walk of the main scene */
+{
+    const float *const e = (const float *)GPTR(eye);
+    float d = 0;
+    for (int k = 0; k < 3; ++k) d += (e[k] - speck_round.eye[k]) * (e[k] - speck_round.eye[k]);
+    if (speck_round.number && frame_number - speck_round.frame < 4 && speck_round.limit == scene_smallest && speck_round.loads == host_level_loads && d < 32.0f * 32.0f) return;
+    ++speck_round.number;
+    speck_round.frame = frame_number; speck_round.limit = scene_smallest; speck_round.loads = host_level_loads;
+    memcpy(speck_round.eye, e, sizeof speck_round.eye);
+}
+static int early_speck(uint32_t index, uint32_t object, uint32_t eye, int main_scene)
+{
+    const uint32_t ball = drawn_object_ball(object);
+    if (!ball || (MEM8(object + 0x3F) == 0xB && MEM32(object + 0x188)) || !speck(object, ball, eye)) return 0;
+    if (main_scene) { specks[index].object = object; specks[index].round = speck_round.number; }
+    return 1;
+}
 void scene_choose_smallest(uint32_t us);
 void scene_choose_smallest(uint32_t us)     /* after each frame, with its time */
 {
     static uint32_t late, early;
+    ++frame_number;
     if (scene_smallest_fixed >= 0) { scene_smallest = (uint32_t)scene_smallest_fixed; return; }
     if (us > 200000) return;                /* loading */
     late = us > 34000 ? late + 1 : 0;
@@ -288,12 +313,17 @@ void scene_choose_smallest(uint32_t us)     /* after each frame, with its time *
 /* Goes through the list and returns the first item that the translated code must look at, or 0. */
 static uint32_t look_at(uint32_t walk, uint32_t zone, uint32_t item)
 {
-    const uint32_t views = VIEWS(zone), show = MEM32(views + 4), hide = MEM32(views + 8), drawn = DRAWN, objects = MEM32(LEVEL + 0x2C);
+    const uint32_t views = VIEWS(zone), show = MEM32(views + 4), hide = MEM32(views + 8), drawn = DRAWN, objects = MEM32(LEVEL + 0x2C), eye = SCENE + EYE;
+    const int early = scene_smallest && !specks_as_before, main_scene = !MEM32(SCENE + 8);
     for (; item; item = MEM32(item + 4)) {
         const uint32_t index = MEM32(item);
         if (index >= OBJECTS) return item;
         if (settled[index].walk == this_walk && (settled[index].show == ALL_SEEN || (settled[index].show == show && settled[index].hide == hide))) continue;
         const uint32_t object = MEM32(objects + 4 * index);
+        if (early && main_scene && specks[index].object == object && specks[index].round == speck_round.number && !MEM32(drawn + 4 * index)) {
+            settled[index].walk = this_walk; settled[index].show = ALL_SEEN;
+            continue;
+        }
         /* a light; seen from one zone only (its name; 0 is none) */
         if ((MEM8(object + 0x1DC) & 4) || MEM32(object + 0x1A0)) return item;
         uint32_t d = MEM32(drawn + 4 * index);
@@ -302,6 +332,7 @@ static uint32_t look_at(uint32_t walk, uint32_t zone, uint32_t item)
                 d = MEM32(object + 0xD4);
                 if (!d) return item;
             } else {
+                if (early && early_speck(index, object, eye, main_scene)) { settled[index].walk = this_walk; settled[index].show = ALL_SEEN; continue; }
                 d = room_for(0x80);
                 call(DRAWN_OBJECT, d, 1, &object, 1);
             }
@@ -675,6 +706,7 @@ void scene_walk(void)
     }
     const uint32_t ebx = g_ebx, esi = g_esi, edi = g_edi, before = this_walk;
     this_walk = ++walks;
+    if (!MEM32(MEM32(ebp - 0xF6C) + 8)) speck_begin(MEM32(ebp - 0xF6C) + EYE);
     usable = 1;
     go(ebp, item, bottom);
     usable = 0;

@@ -64,6 +64,10 @@ void gpu_buffer_free(d3d_buffer *b) { free(b->data); }
 uint8_t *gpu_texture_lock(d3d_texture *t, uint32_t face, uint32_t level, uint32_t flags) { (void)flags; return t->data + face * t->size + t->offset[level]; }
 void gpu_texture_unlock(d3d_texture *t, uint32_t face, uint32_t level) { (void)t; (void)face; (void)level; }
 int gpu_whole_levels;
+void gpu_watch(int on);                     /* for survey.c: there is no chip here */
+void gpu_watch(int on) { (void)on; }
+void gpu_watched(uint32_t *chip, uint32_t *waited, uint32_t *size);
+void gpu_watched(uint32_t *chip, uint32_t *waited, uint32_t *size) { *chip = *waited = 0; *size = 8; }
 int gpu_texture_from_palette(const uint8_t *rows, const uint8_t *numbers, const uint32_t *palette, uint32_t width, uint32_t height)
 {
     (void)rows; (void)numbers; (void)palette; (void)width; (void)height;

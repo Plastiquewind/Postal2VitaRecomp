@@ -2,8 +2,11 @@
  *
  * Between Lock and Unlock the engine calls some thirty methods of the renderer's interface, thousands of times a frame. Here
  * the game's thread only writes each call down, into a ring, and goes on; a second thread with a processor state of its own
- * (host_processor) makes the calls in the same order. Unlock waits until the ring is empty, so nothing of this runs while the
- * game's objects move, load or are thrown away.
+ * (host_processor) makes the calls in the same order.
+ *
+ * Unlock and Present go into the ring as well: the renderer ends the drawing and shows it while the game's next update runs ("the
+ * tail" below). The next Lock waits until the ring is empty, and so does all that loads, throws objects away or asks the renderer
+ * for something in between. In the first drawings of a level Unlock waits itself.
  *
  * What makes that possible:
  *   - Vertices and indices. The renderer asks an object of the engine for them. The game's thread asks instead, and gives
@@ -18,6 +21,7 @@
 #include "shim.h"
 #include "second_core.h"
 #include "later.h"
+void d3d8_show_game(void);                 /* d3d8.c */
 #include <malloc.h>
 #ifdef __vita__
 #include <psp2/kernel/cpu.h>
@@ -67,13 +71,14 @@ static const uint32_t helpers[3][3] = {{0x98BA3EA8u, 0x98B8E304u, 0x98B749E0u}, 
     X(98B81F40, 9) X(98B83A90, 2) X(98B83EB0, 4) X(98B85060, 3) X(98B83560, 2) X(98B838C0, 2) X(98B83390, 2)
 /* Of the interface and the device. FORGET: what the renderer keeps may be gone afterwards. */
 #define DIRECT(X) \
-    X(98B84B50) X(98B82BF0) X(98B822F0) X(98B7F180) X(98B80CC0) X(98B7F1C0) X(98B7EC50) X(98B7EDB0) X(98B7F060) X(98B7BF20) X(98B7DAC0)
+    X(98B84B50) X(98B82BF0) X(98B822F0) X(98B7F180) X(98B80CC0) X(98B7F1C0) X(98B7EDB0) X(98B7DAC0)
 #define FORGET(X) X(98B7F470) X(98B7C330) X(98B7C410) X(98B7F2C0) X(98B7C7A0)
 
 #define DECLARE(name, ...) void sub_##name(void);
-PLAIN(DECLARE) SPECIAL(DECLARE) DIRECT(DECLARE) FORGET(DECLARE) DECLARE(98B7E8F0) DECLARE(98B80A90) DECLARE(98B7C590)
+PLAIN(DECLARE) SPECIAL(DECLARE) DIRECT(DECLARE) FORGET(DECLARE) DECLARE(98B7E8F0) DECLARE(98B80A90) DECLARE(98B7EC50) DECLARE(98B7F060) DECLARE(98B7BF20) DECLARE(98B7C590)
 #define LOCK sub_98B7E8F0
 #define UNLOCK sub_98B80A90
+#define PRESENT sub_98B7EC50
 #define SET_LIGHTING sub_98B81F40
 #define SET_LIGHT sub_98B83A90
 #define SET_MATERIAL sub_98B83EB0
@@ -86,7 +91,7 @@ void sub_9805B810(void);                    /* ULinkerLoad::Seek */
 enum {
 #define NUMBER(name, words) OP_##name,
     PLAIN(NUMBER) SPECIAL(NUMBER)
-    OPS, OP_SKIP = OPS, OP_REST
+    OPS, OP_SKIP = OPS, OP_REST, OP_UNLOCK, OP_PRESENT
 };
 static const struct { recomp_func_t fn; uint32_t words; const char *name; } methods[OPS] = {
 #define METHOD(name, words) {sub_##name, words, #name},
@@ -207,8 +212,16 @@ enum { TRIAL_FRAMES = 64, TRIAL_WAYS = 3 };
 #endif
 static struct { uint32_t frames, waits; uint64_t frame, busy, starved, waited; } arm[4];
 static struct { uint32_t calls; uint64_t us; } per_method[2][OPS];
-static uint64_t starved_us, trial_busy, trial_waited;
+static uint64_t trial_busy, trial_waited;
 static uint32_t trial_waits;
+#endif
+#if defined(P2_TRIAL) || defined(PHASES)
+#define STARVED                             /* how long the second thread had nothing to do */
+static uint64_t starved_us;
+#endif
+#ifdef PHASES
+static uint32_t behind;                     /* the game waits for the end of the drawing: what takes the time then, by method */
+static uint32_t behind_us[OPS], behind_calls[OPS];
 #endif
 
 /* Contents that the game only noted (later.c) are there after this. */
@@ -245,25 +258,37 @@ static void call(const uint32_t *record)
         host_log("second core: %s answers %u, the game was told %u\n", methods[op].name, (unsigned)g_eax, (unsigned)arguments[words]);
 }
 
+/* Unlock or Present: the device and one argument */
+static void call_device(recomp_func_t fn, const uint32_t *record)
+{
+    const uint32_t esp = g_esp;
+    g_esp -= 8;
+    MEM32(g_esp) = RECOMP_RETADDR;
+    MEM32(g_esp + 4) = record[3];
+    g_ecx = record[2];
+    fn();
+    g_esp = esp;
+}
+
 static __attribute__((noinline)) void work(void)
 {
     uint32_t here = 0, limit = 0, rounds = 0;
     rest();
     uint64_t started = host_ticks_us();
-#ifdef P2_TRIAL
+#ifdef STARVED
     uint64_t starving = 0;
 #endif
     for (;;) {
         if (here == limit) {
             limit = __atomic_load_n(&written.value, __ATOMIC_ACQUIRE);
             if (here == limit) {
-#ifdef P2_TRIAL
+#ifdef STARVED
                 if (!rounds) starving = host_ticks_us();
 #endif
                 pause_a_little(&rounds);
                 continue;
             }
-#ifdef P2_TRIAL
+#ifdef STARVED
             if (rounds) starved_us += host_ticks_us() - starving;
 #endif
             rounds = 0;
@@ -278,7 +303,16 @@ static __attribute__((noinline)) void work(void)
             ++per_method[renderer_trial & 1][op].calls;
         } else
 #endif
+#ifdef PHASES
+        if (op < OPS && __atomic_load_n(&behind, __ATOMIC_RELAXED)) {
+            const uint64_t t = host_ticks_us();
+            call(record);
+            behind_us[op] += (uint32_t)(host_ticks_us() - t); ++behind_calls[op];
+        } else
+#endif
         if (op < OPS) call(record);
+        else if (op == OP_UNLOCK) call_device(UNLOCK, record);
+        else if (op == OP_PRESENT) call_device(PRESENT, record);
         here += record[0];
         if (op == OP_REST) counts.busy += host_ticks_us() - started;
         __atomic_store_n(&done.value, here, __ATOMIC_RELEASE);
@@ -326,7 +360,28 @@ static int start_thread(void)
 uint32_t second_core_on, second_core_off;
 static uint32_t in_direct;
 static uint32_t device;
-#define QUEUED (second_core_on && !in_direct && ON_MAIN_PROCESSOR && g_ecx == interface)
+/* The tail: the renderer still works on the last drawing while the game does its next update. What both would use then was recorded
+ * (tools/touch_record.py): only counters of the "stat" pages and the lookup of functions, since the ring has copies of what changes. */
+uint32_t second_core_trails;
+int tail_as_before;                         /* the trial in phases.c */
+enum { NO_TAIL, UNLOCKED, PRESENTED };
+static void report(void);
+static void join(void)                      /* the game's thread waits for the end of the tail */
+{
+    if (!second_core_trails) return;
+    if (second_core_trails == UNLOCKED) { begin(OP_REST, 0); end(); }
+    drain();
+    second_core_trails = NO_TAIL;
+    report();
+}
+static int queued(void)
+{
+    if (in_direct || !ON_MAIN_PROCESSOR) return 0;
+    if (second_core_on) return g_ecx == interface;
+    join();
+    return 0;
+}
+#define QUEUED queued()
 
 /* The places in the buffers that change with every call, as the renderer will have them once the ring is empty. */
 static struct { uint32_t object; int32_t size, at; } vertices, indices[2];
@@ -375,7 +430,11 @@ static void direct(recomp_func_t fn, uint32_t self, uint32_t op, int why)
     --in_direct;
     look();
 }
-void second_core_wait(void) { if (ON_MAIN_PROCESSOR && !in_direct) drain(); }
+void second_core_wait(void)
+{
+    if (!ON_MAIN_PROCESSOR || in_direct) return;
+    if (second_core_trails) join(); else drain();
+}
 
 static uint32_t ask(uint32_t object, uint32_t method) { g_ecx = object; return guest_call(MEM32(MEM32(object) + method), 0, NULL, 1); }
 static uint32_t ask_for(uint32_t object, uint32_t method, uint32_t to) { g_ecx = object; return guest_call(MEM32(MEM32(object) + method), 1, &to, 1); }
@@ -702,7 +761,8 @@ static void queue_98B83390(void)            /* SetDynamicIndexBuffer(indices, fi
 #define DIRECT_METHOD(name) \
     static void queue_##name(void) \
     { \
-        if (!second_core_on || in_direct || !ON_MAIN_PROCESSOR) { sub_##name(); return; } \
+        if (in_direct || !ON_MAIN_PROCESSOR) { sub_##name(); return; } \
+        if (!second_core_on) { join(); sub_##name(); return; } \
         direct(sub_##name, g_ecx, OPS, WHY_METHOD); \
     }
 DIRECT(DIRECT_METHOD)
@@ -710,7 +770,8 @@ DIRECT(DIRECT_METHOD)
     static void queue_##name(void) \
     { \
         if (ON_MAIN_PROCESSOR) forget(); \
-        if (!second_core_on || in_direct || !ON_MAIN_PROCESSOR) { sub_##name(); return; } \
+        if (in_direct || !ON_MAIN_PROCESSOR) { sub_##name(); return; } \
+        if (!second_core_on) { join(); sub_##name(); return; } \
         direct(sub_##name, g_ecx, OPS + 1, WHY_METHOD); \
     }
 FORGET(FORGET_METHOD)
@@ -720,8 +781,30 @@ static void queue_98B7C590(void)            /* FlushResource(number of 64 bits):
         const uint32_t id[2] = {ARG(0), ARG(1)}, i = entry_of(id);
         if (sent[i].state) sent[i].state = GONE;
     }
-    if (!second_core_on || in_direct || !ON_MAIN_PROCESSOR) { sub_98B7C590(); return; }
+    if (in_direct || !ON_MAIN_PROCESSOR) { sub_98B7C590(); return; }
+    if (!second_core_on) { join(); sub_98B7C590(); return; }
     direct(sub_98B7C590, g_ecx, OPS + 1, WHY_METHOD);
+}
+/* Draws a film over the picture, once in every frame. Mostly there is none: as the original finds out itself, by the viewport's player, its console and that one's film. */
+static void queue_98B7F060(void)
+{
+    if (in_direct || !ON_MAIN_PROCESSOR) { sub_98B7F060(); return; }
+    static const uint32_t way[4] = {0x30, 0x490, 0x2D4, 0x28};
+    uint32_t at = ARG(0);
+    for (int i = 0; at && i < 4; ++i) at = MEM32(at + way[i]);
+    if (!at) { answer(0, 1); return; }
+    if (!second_core_on) { join(); sub_98B7F060(); return; }
+    direct(sub_98B7F060, g_ecx, OPS, WHY_METHOD);
+}
+/* Exec(text, where the answer goes). The game asks for the resolution in every frame. The renderer only compares that text with the commands it knows, and says no. */
+static void queue_98B7BF20(void)
+{
+    static const char harmless[] = "GETCURRENT";
+    uint32_t same = 0;
+    if (ARG(0)) while (harmless[same] && MEM16(ARG(0) + 2 * same) == (uint8_t)harmless[same]) ++same;
+    if (in_direct || !ON_MAIN_PROCESSOR || !harmless[same]) { sub_98B7BF20(); return; }
+    if (!second_core_on) { join(); sub_98B7BF20(); return; }
+    direct(sub_98B7BF20, g_ecx, OPS, WHY_METHOD);
 }
 static void queue_seek(void) { second_core_finish(); sub_9805B810(); }
 
@@ -778,15 +861,37 @@ static void report(void)
              (unsigned)(counts.waiting / FRAMES), (unsigned)(counts.waited / FRAMES), (unsigned)(counts.records / FRAMES), (unsigned)(counts.bytes / FRAMES >> 10));
     host_log("  direct in %u frames: %u methods, %u large, %u answers, %u light maps; wrong answers %u\n", FRAMES, (unsigned)counts.reasons[0],
              (unsigned)counts.reasons[1], (unsigned)counts.reasons[2], (unsigned)counts.reasons[3], (unsigned)counts.wrong);
+#ifdef PHASES
+    host_log("  without work %u us a frame; what the game waited for, us and calls:", (unsigned)(starved_us / FRAMES));
+    for (int op = 0; op < OPS; ++op) if (behind_us[op] / FRAMES >= 50) host_log(" %s %u %u,", methods[op].name, (unsigned)(behind_us[op] / FRAMES), (unsigned)(behind_calls[op] / FRAMES));
+    host_log("\n");
+    starved_us = 0; memset(behind_us, 0, sizeof behind_us); memset(behind_calls, 0, sizeof behind_calls);
+#endif
     memset(&counts, 0, sizeof counts);
 #ifdef P2_TRIAL
     trial_busy = trial_waited = 0; trial_waits = 0;
 #endif
 }
 
+/* The level's time for the renderer (tools/tune.py). In the tail ULevel::Tick may set the next one between two draws, and moving textures, as those of the sky and of water,
+ * would jump there. Where it lies is known from the renderer's first question. */
+#define LEVEL_TIME 0x2C4u
+static struct { uint32_t level_info, loads, time; } drawn;
+int time_as_before;                         /* for tests: "do keep time 1" in phases.c */
+uint32_t renderer_time(uint32_t level_info);
+uint32_t renderer_time(uint32_t level_info)
+{
+    if (level_info == drawn.level_info && drawn.loads == host_level_loads && !time_as_before) return drawn.time;
+    drawn.level_info = level_info; drawn.loads = host_level_loads;
+    return drawn.time = MEM32(level_info + LEVEL_TIME);
+}
+static void keep_time(void) { if (drawn.level_info && drawn.loads == host_level_loads) drawn.time = MEM32(drawn.level_info + LEVEL_TIME); }
+
 static void queue_lock(void)
 {
     if (in_direct || !ON_MAIN_PROCESSOR) { LOCK(); return; }
+    join();
+    keep_time();
     if (second_core_on) { direct(LOCK, g_ecx, OPS, WHY_METHOD); return; }
     device = g_ecx;
     ++in_direct;
@@ -808,18 +913,59 @@ extern int trees_as_before;                 /* the trial in phases.c */
 void resources_counted(void);
 void resources_counted(void) { if (!trees_as_before) g_esi = 0; }
 
+/* Not in the first drawings of a level, in which much is loaded and made. */
+static int may_trail(void)
+{
+    enum { FIRST = 60 };
+    static uint32_t loads, drawings;
+    if (loads != host_level_loads) { loads = host_level_loads; drawings = 0; }
+    return ++drawings > FIRST && !tail_as_before;
+}
 static void queue_unlock(void)
 {
     if (!second_core_on || in_direct || !ON_MAIN_PROCESSOR) { UNLOCK(); return; }
+    if (may_trail()) {
+        uint32_t *to = begin(OP_UNLOCK, 8);
+        to[0] = g_ecx;
+        to[1] = ARG(0);
+        end();
+        second_core_on = 0;
+        second_core_trails = UNLOCKED;
+        answer(0, 1);
+        return;
+    }
     begin(OP_REST, 0);
     end();
+#ifdef PHASES
+    __atomic_store_n(&behind, 1, __ATOMIC_RELAXED);
     drain();
+    __atomic_store_n(&behind, 0, __ATOMIC_RELAXED);
+#else
+    drain();
+#endif
     second_core_on = 0;
     UNLOCK();
 #ifdef P2_TRIAL
     trial();
 #endif
     report();
+}
+
+/* Present(viewport). Before it the renderer may ask its table for something else first (at 98B7ECA4): then as before. */
+static void queue_present(void)
+{
+    if (in_direct || !ON_MAIN_PROCESSOR) { PRESENT(); return; }
+    if (second_core_on) { direct(PRESENT, g_ecx, OPS, WHY_METHOD); return; }
+    if (second_core_trails != UNLOCKED || (MEM32(g_ecx + 0x410C) && !MEM32(g_ecx + 0x4114))) { join(); PRESENT(); return; }
+    d3d8_show_game();
+    uint32_t *to = begin(OP_PRESENT, 8);
+    to[0] = g_ecx;
+    to[1] = ARG(0);
+    end();
+    begin(OP_REST, 0);
+    end();
+    second_core_trails = PRESENTED;
+    answer(0, 1);
 }
 
 void second_core_install(void)
@@ -836,7 +982,10 @@ void second_core_install(void)
     PLAIN(INSTALL) SPECIAL(INSTALL) DIRECT(INSTALL) FORGET(INSTALL)
     host_replace(0x98B7E8F0u, queue_lock);
     host_replace(0x98B80A90u, queue_unlock);
+    host_replace(0x98B7EC50u, queue_present);
     host_replace(0x98B7C590u, queue_98B7C590);
+    host_replace(0x98B7F060u, queue_98B7F060);
+    host_replace(0x98B7BF20u, queue_98B7BF20);
     host_replace(LOADER_SEEK, queue_seek);
     host_log("the renderer runs on a second core\n");
 }

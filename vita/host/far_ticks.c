@@ -148,6 +148,7 @@ static float sight(void)
     return far * far;
 }
 
+void fog_slide(uint32_t level);              /* fog_slides.c */
 static void new_frame(uint32_t of_level, float seconds)
 {
     /* It happened once: tune.py had the engine call StaticLoadObject directly, and changing the level ran out of memory. */
@@ -166,6 +167,7 @@ static void new_frame(uint32_t of_level, float seconds)
 #endif
     player = find_player(level);
     player_pawn = MEM32(player + PAWN);
+    fog_slide(level);
     fog_ends = sight();
     in_fog = seconds > 0 ? (uint32_t)(LONGEST / seconds) : 1;
     if (in_fog > IN_FOG) in_fog = IN_FOG;

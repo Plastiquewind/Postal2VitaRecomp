@@ -21,7 +21,7 @@
 enum { SETTINGS = 4, STRETCH = 100, SETTLE = 20, MOST = 256 };
 enum { ALL = -2, NO_PASSERS_BY = -1 };       /* else so many of the nearest people */
 static const struct { const char *name; float fog; int people, rare; } setting[SETTINGS] = {    /* rare: people behind the fog get fewer updates */
-    {"fog at 25 m, as now", 2000, ALL, 0}, {"fog at 20 m", 1600, ALL, 0}, {"20 m, rare behind it", 1600, ALL, 1}, {"20 m, 10 nearest people", 1600, 10, 0}};
+    {"fog at 20 m, as now", 1600, ALL, 1}, {"fog at 25 m", 2000, ALL, 1}, {"fog at 30 m", 2400, ALL, 1}, {"fog at 40 m", 3200, ALL, 1}};
 
 static struct { uint32_t game, fog_end, fog_start, goal, health, controller, asleep, slides, persistent, rendered, seconds, region, zone_end; } at;
 static uint32_t asleep, slides, persistent;  /* their bits */
@@ -109,6 +109,7 @@ void survey_set(int which)
     if (which < 0 || which >= SETTINGS || !find_places()) return;
     const uint32_t rules = MEM32(actor(0) + at.game);
     if (!rules) return;
+    { extern int fog_slides; fog_slides = 0; }
     MEM32(rules + at.fog_end) = (uint32_t)setting[which].fog;                  /* whole numbers */
     MEM32(rules + at.fog_start) = (uint32_t)(setting[which].fog * 0.15f);
     call_script(rules, "SetZoneFogPlanes");
@@ -153,10 +154,21 @@ static void refill(int on)
 }
 
 /* "do tour 1": the player visits STOPS places of the level, each far from those before, and looks two ways at each. The log has the mean frame of each view, and at the end
- * the mean of all and the slowest place, where the player stays. The places are those between which people walk. "do tour 3": the player stays, and the log has the mean of each 100 frames, 8 times, as for a fight. */
+ * the mean of all and the slowest place, where the player stays. The places are those between which people walk. "do tour 3": the player stays, and the log has the mean of each 100 frames, 8 times, as for a fight.
+ * "chip" is how long the graphics chip worked in a frame, "waited" how long the drawing side waited for it or for the screen, "size" the picture's at the end of the view.
+ * Where the chip works for nearly the whole frame, fewer pixels help; "do size 8" before the tour keeps the picture whole. */
 enum { STOPS = 12, VIEWS = 2, LOOK = 60, CALM = 25 };
 static int tour;
-void survey_tour(int on) { tour = on; }
+void survey_tour(int on) { tour = on; gpu_watch(on == 1 || on == 3); }
+/* Since the last call, a frame */
+static struct { uint32_t chip, waited, size; } chip_before, chip_now;
+static void chip_since(uint32_t frames)
+{
+    uint32_t chip, waited;
+    gpu_watched(&chip, &waited, &chip_now.size);
+    if (frames) { chip_now.chip = (chip - chip_before.chip) / frames; chip_now.waited = (waited - chip_before.waited) / frames; }
+    chip_before.chip = chip; chip_before.waited = waited;
+}
 static void tour_go(const float *to, int view)
 {
     char text[120];
@@ -167,14 +179,14 @@ static void tour_frame(void)
 {
     static float (*places)[3], stop[STOPS][3];
     static uint32_t count, stops, number, worst_us, worst_view;
-    static uint64_t before, us, all, longest;
+    static uint64_t before, us, all, all_chip, longest;
     static uint32_t toured;
     const uint64_t now = host_ticks_us();
     if (!find_places()) return;
-    if (tour != 1 && tour != 3 && toured != level) { host_log("TOUR stops: another level\n"); tour = 0; return; }
+    if (tour != 1 && tour != 3 && toured != level) { host_log("TOUR stops: another level\n"); survey_tour(0); return; }
     toured = level;
     if (tour == 1) {
-        free(places); places = calloc(actors(), sizeof *places); count = stops = number = worst_us = 0; us = all = 0; tour = 2;
+        free(places); places = calloc(actors(), sizeof *places); count = stops = number = worst_us = 0; us = all = all_chip = 0; tour = 2;
         for (uint32_t i = 0, n = actors(); places && i < n; ++i) if (actor(i) && is_a(actor(i), "PathNode")) memcpy(places[count++], GPTR(actor(i) + PLACE), 12);
         for (uint32_t i = 0, n = actors(); places && i < n; ++i) {      /* not near the ways out: they load another level */
             if (!actor(i) || !is_a(actor(i), "Teleporter")) continue;
@@ -203,32 +215,37 @@ static void tour_frame(void)
         tour_go(stop[0], 0); longest = 0; before = host_ticks_us();
         return;
     }
-    if (tour == 3) { tour = 4; number = 0; us = longest = 0; before = now; return; }
+    if (tour == 3) { tour = 4; number = 0; us = longest = 0; before = now; chip_since(0); return; }
     if (tour == 4) {
         us += now - before;
         if (now - before > longest) longest = now - before;
         before = now;
         if (++number % 100) return;
-        host_log("FIGHT %u %6u us a frame, longest %u\n", (unsigned)(number / 100), (unsigned)(us / 100), (unsigned)longest);
+        chip_since(100);
+        host_log("FIGHT %u %6u us a frame, longest %u, chip %u, waited %u, size %u/8\n", (unsigned)(number / 100), (unsigned)(us / 100), (unsigned)longest,
+                 (unsigned)chip_now.chip, (unsigned)chip_now.waited, (unsigned)chip_now.size);
         us = longest = 0;
-        if (number == 800) { tour = 0; survey_people(); }
+        if (number == 800) { survey_tour(0); survey_people(); }
         before = host_ticks_us();
         return;
     }
     const uint32_t at_stop = number / LOOK / VIEWS, view = number / LOOK % VIEWS;
     if (number % LOOK >= CALM) { us += now - before; if (now - before > longest) longest = now - before; }
     before = now;
-    if (++number % LOOK) return;
+    if (++number % LOOK == CALM) chip_since(0);
+    if (number % LOOK) return;
+    chip_since(LOOK - CALM);
     const uint32_t mean = (uint32_t)(us / (LOOK - CALM));
     const float *const p = (const float *)GPTR(pawn + PLACE);
-    host_log("TOUR %u.%u %6u us a frame, longest %u, at %.0f %.0f %.0f\n", (unsigned)at_stop, (unsigned)view, (unsigned)mean, (unsigned)longest, (double)p[0], (double)p[1], (double)p[2]);
-    all += mean; us = longest = 0;
+    host_log("TOUR %u.%u %6u us a frame, longest %u, chip %u, waited %u, size %u/8, at %.0f %.0f %.0f\n", (unsigned)at_stop, (unsigned)view, (unsigned)mean, (unsigned)longest,
+             (unsigned)chip_now.chip, (unsigned)chip_now.waited, (unsigned)chip_now.size, (double)p[0], (double)p[1], (double)p[2]);
+    all += mean; all_chip += chip_now.chip; us = longest = 0;
     if (mean > worst_us) { worst_us = mean; worst_view = number / LOOK - 1; }
     if (number / LOOK < stops * VIEWS) tour_go(stop[number / LOOK / VIEWS], (int)(number / LOOK % VIEWS));
     else {
-        tour = 0;
+        survey_tour(0);
         survey_people();
-        host_log("TOUR ends: %u us a frame, slowest %u at %.0f %.0f %.0f, view %u\n", (unsigned)(all / (stops * VIEWS)), (unsigned)worst_us, (double)stop[worst_view / VIEWS][0], (double)stop[worst_view / VIEWS][1],
+        host_log("TOUR ends: %u us a frame, chip %u, slowest %u at %.0f %.0f %.0f, view %u\n", (unsigned)(all / (stops * VIEWS)), (unsigned)(all_chip / (stops * VIEWS)), (unsigned)worst_us, (double)stop[worst_view / VIEWS][0], (double)stop[worst_view / VIEWS][1],
                  (double)stop[worst_view / VIEWS][2], (unsigned)(worst_view % VIEWS));
         tour_go(stop[worst_view / VIEWS], (int)(worst_view % VIEWS));
     }

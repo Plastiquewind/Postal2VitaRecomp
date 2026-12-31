@@ -12,6 +12,7 @@
 #include "blocks.h"
 #include "objects.h"
 #include "far_ticks.h"
+#include "second_core.h"
 #include <strings.h>
 
 /* In Core and Engine, at the addresses of config/modules.json. */
@@ -113,6 +114,7 @@ static void release_old_levels(void)
 /* cdecl: class, owner, name, file, flags, sandbox. LoadMap first only checks the map, with other flags. */
 RAW_(engine_StaticLoadObject)
 {
+    second_core_finish();
     char name[16] = "";
     if (ARG(0) == LEVEL_CLASS && ARG(4) == 1 && ARG(2)) w_narrow(name, ARGP(wchar16, 2), sizeof name);
     const int loads = !strcmp(name, "MyLevel");
@@ -140,6 +142,7 @@ static uint32_t marked(void)
 /* cdecl: the flags that keep an object. */
 RAW_(engine_CollectGarbage)
 {
+    second_core_finish();
     static uint32_t loads;
     if (loads != host_level_loads) {
         loads = host_level_loads;
