@@ -1338,3 +1338,24 @@ That did not help the room the user stood in. Its zone had no fog at all: `subur
 user's game says 76 to 77 ms a frame at the window with the fence. Now a zone without fog that would take the game's general one (`bUseGlobalFog`) gets it when the level starts, in the color of the level's own zone, as long as the
 distance in the menu is the nearest. Under a roof the fog begins at half of its end instead of 15 %, in all zones, and changes there within a second, so that rooms stay clear. At the same window: 23 to 26 ms, measuring build
 (run 243). Zones with a fog of their own are left alone; `suburbs-3` has three that end at 75 m.
+
+## Long frames in fights: waiting for the mixer, and speech (runs 247 to 250b, 1 January 2027)
+
+A timed pistol fight in the street of `suburbs-3` (run 247) named two causes that are gone now:
+
+- **The game waited for the mixer's lock**, up to 12 ms at once. See `SOUND.md`.
+- **The heads of what people say** were read from the card in the frame in which somebody spoke for the first time: 5 to 19 ms in 14 of the 39 slow frames listed. `sound_heads.c` now reads them ahead too, after all other sounds.
+  On the Vita that is 6,472 heads and 5.1 MB or a little more, in a block of 6 MB outside the game's heap. The thread needs about a minute for them, during which a line can still be read from the card. The search through the
+  objects takes 38 ms, spread over some 40 pictures. The run had room for 5 MB only, which was full after some 5,900 heads.
+
+The check build compared 127 pieces with the files in fights in `suburbs-3`, `EastMall`, `Police` and `parade`, and across a change from `suburbs-3` to `EastMall`: none wrong.
+
+Stretches of 150 frames with at least 4 shots, all parts timed, which makes every frame longer than in play. Two different fights, so only a rough comparison; both counts include a few frames in which the test took a picture:
+
+| | frames | over 60 ms | over 70 ms |
+| --- | --- | --- | --- |
+| before (run 247) | 1,043 | 44 (4.2 %) | 21 (2.0 %) |
+| now (run 250b) | 1,937 | 65 (3.4 %) | 13 (0.7 %) |
+
+None of the slow frames of run 250b listed a sound read from the card. What is left in them, in this order: a shot (20 ms on average in 39 of 61 frames, at most 28, spread over many scripts), police who look for a way
+(`RunToTarget`, 22 to 39 ms, 9 frames), and the clean-up of dead actors (18 to 59 ms, 3 frames; part of that is the measuring build, which does it twice to compare).
