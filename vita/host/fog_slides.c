@@ -5,16 +5,22 @@
  * Under a roof it does not move out: rooms are drawn quickly, and the view out of a window would run away to 40 m. It stays as it was at the door.
  *
  * Only while the game's setting is the nearest distance (GeneralFogEnd 1600, tools/boot.py): the Performance menu begins at 40 m, and who chooses there gets that.
- * Only zones with the general fog: their start is 15 % of their end. A sniper's rifle gives the zones another fog, which does not fit, and is left alone until the game
+ * Most rooms have their fog switched off (36 zones in suburbs-3): from there everything behind a window was drawn, 76 ms a frame. Where such a zone would take the general fog, it gets
+ * it here, in the color of the level's. So that the rooms themselves stay clear, the fog begins later under a roof, in all zones, and this too changes slowly.
+ *
+ * Only zones with the general fog: their start is 15 % of their end, or up to 50 % once it was changed here. A sniper's rifle gives the zones another fog, which does not fit, and is left alone until the game
  * puts the general one back. A saved game may hold any distance in between. */
 #include "shim.h"
 #include "host.h"
 #include "objects.h"
 #include "far_ticks.h"
+#include <math.h>
 
 #define NEAREST 1600.0f                     /* 20 m; 80 to a metre */
 #define FARTHEST 3200.0f
 #define START .15f
+#define START_INSIDE .5f
+#define START_SPEED .5f                     /* a second */
 #define OUT_SPEED 160.0f                    /* a second */
 #define BACK_SPEED 480.0f
 #define QUICK 28500.0f                      /* us a frame: below it the fog moves out, above LATE back */
@@ -24,7 +30,7 @@
 #define MESH_FLAGS 0x280u                   /* fixed meshes */
 #define ROOF 1600.0f                        /* looked for as far above the player */
 #define LINES 5u
-#define INDOORS 4                           /* so many of them meet something */
+#define INDOORS 3                           /* so many of them meet something */
 #define ACTORS 0x2Cu                        /* ULevel: list, count */
 #define ZONES 128u
 
@@ -35,7 +41,7 @@ int fog_slides;                             /* pictures of two runs on the PC mu
 #endif
 
 static uint32_t zone[ZONES], zones;
-static struct { uint32_t game, general, start, end, has, on; } at;
+static struct { uint32_t game, general, start, end, has, on, global, takes, color; } at;
 
 static int find_places(void)
 {
@@ -44,18 +50,21 @@ static int find_places(void)
     at.game = object_variable("LevelInfo", "Game"); at.general = object_variable("P2GameInfo", "GeneralFogEnd");
     at.start = object_variable("ZoneInfo", "DistanceFogStart"); at.end = object_variable("ZoneInfo", "DistanceFogEnd");
     at.has = object_variable("ZoneInfo", "bDistanceFog"); at.on = object_switch("ZoneInfo", "bDistanceFog");
-    known = at.game && at.general && at.start && at.end && at.has && at.on ? 1 : 2;
+    at.global = object_variable("ZoneInfo", "bUseGlobalFog"); at.takes = object_switch("ZoneInfo", "bUseGlobalFog"); at.color = object_variable("ZoneInfo", "DistanceFogColor");
+    known = at.global && at.takes && at.color && at.game && at.general && at.start && at.end && at.has && at.on ? 1 : 2;
     if (known == 2) host_log("fog: its variables were not found\n");
     return known == 1;
 }
-static int is_zone(uint32_t object)
+static int is_zone(uint32_t object)         /* the sky's is none here */
 {
+    int zone = 0;
     for (uint32_t c = CLASS(object); c; c = MEM32(c + 0x28)) {
         char text[64];
         object_name(text, c);
-        if (!strcmp(text, "ZoneInfo")) return 1;
+        if (!strcmp(text, "SkyZoneInfo")) return 0;
+        if (!strcmp(text, "ZoneInfo")) zone = 1;
     }
-    return 0;
+    return zone;
 }
 
 static int blocked(uint32_t level, float *ends, uint32_t flags)
@@ -83,36 +92,50 @@ void fog_slide(uint32_t level, const float *place)              /* before each u
     static uint32_t loads, in_level, told, frame;
     static int roof;
     static uint64_t before;
-    static float mean, end;
+    static float mean, end, start;
     const uint64_t now = host_ticks_us();
     const float us = (float)(now - before);
     before = now;
     if (!fog_slides || !find_places()) return;
-    const uint32_t list = MEM32(level + ACTORS), count = MEM32(level + ACTORS + 4);
+    const uint32_t list = MEM32(level + ACTORS), count = MEM32(level + ACTORS + 4), settings = count ? MEM32(list) : 0;
+    const uint32_t rules = settings ? MEM32(settings + at.game) : 0;
+    if (!rules) return;
+    const int ours = MEM32(rules + at.general) == (uint32_t)NEAREST;
     if (loads != host_level_loads || in_level != level) {
-        loads = host_level_loads; in_level = level; zones = 0; mean = LATE; end = NEAREST; told = 0;
+        loads = host_level_loads; in_level = level; zones = 0; mean = LATE; end = NEAREST; start = START; told = 0;
+        uint32_t opened = 0;
         for (uint32_t i = 0; i < count && zones < ZONES; ++i) {
             const uint32_t a = MEM32(list + 4 * i);
-            if (a && is_zone(a) && MEM32(a + at.has) & at.on) zone[zones++] = a;     /* placed by the level, they stay as long as it does */
+            if (!a || !is_zone(a)) continue;
+            if (!(MEM32(a + at.has) & at.on)) {
+                if (!ours || !(MEM32(a + at.global) & at.takes) || !(MEM32(settings + at.has) & at.on)) continue;
+                MEM32(a + at.has) |= at.on;
+                MEM32(a + at.color) = MEM32(settings + at.color);
+                MEMF(a + at.end) = NEAREST; MEMF(a + at.start) = NEAREST * START;
+                ++opened;
+            }
+            zone[zones++] = a;     /* placed by the level, they stay as long as it does */
         }
+        host_log("fog: %u zones, %u of them had none\n", (unsigned)zones, (unsigned)opened);
         return;
     }
     if (us > 200000) return;                /* loading, or the game was away */
     mean += (us - mean) * .05f;
-    const uint32_t rules = count ? MEM32(MEM32(list) + at.game) : 0;
-    if (!rules || MEM32(rules + at.general) != (uint32_t)NEAREST) return;
+    if (!ours) return;
     roof = place ? under_roof(level, place, frame++) : 0;
     if (mean < QUICK && roof < INDOORS) end += OUT_SPEED * us * 1e-6f;
     else if (mean > LATE) end -= BACK_SPEED * us * 1e-6f;
+    const float wanted = roof >= INDOORS ? START_INSIDE : START, step = START_SPEED * us * 1e-6f;
+    start = start < wanted ? fminf(start + step, wanted) : fmaxf(start - step, wanted);
     if (end > FARTHEST) end = FARTHEST;
     if (end < NEAREST) end = NEAREST;
     for (uint32_t i = 0; i < zones; ++i) {
-        const float is = MEMF(zone[i] + at.end), from = MEMF(zone[i] + at.start), off = from - is * START;
-        if (is < NEAREST - 1 || is > FARTHEST + 1 || off > 2 || off < -2) continue;
+        const float is = MEMF(zone[i] + at.end), from = MEMF(zone[i] + at.start);
+        if (is < NEAREST - 1 || is > FARTHEST + 1 || from < is * START - 2 || from > is * START_INSIDE + 2) continue;
         MEMF(zone[i] + at.end) = end;
-        MEMF(zone[i] + at.start) = end * START;
+        MEMF(zone[i] + at.start) = end * start;
     }
 #ifdef PHASES
-    if (++told % 300 == 0) host_log("FOG ends at %.0f in %u zones, mean frame %.0f us, %d lines up meet something\n", (double)end, (unsigned)zones, (double)mean, roof);
+    if (++told % 300 == 0) host_log("FOG ends at %.0f, begins at %.0f, in %u zones, mean frame %.0f us, %d lines up meet something\n", (double)end, (double)(end * start), (unsigned)zones, (double)mean, roof);
 #endif
 }

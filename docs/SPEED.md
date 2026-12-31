@@ -1330,6 +1330,11 @@ through was black or left from an earlier picture. Pixels that are left out writ
 Its time, in turns of new and old within one scene with the fog at 20 m (`do trial 28`, three rounds of 60 frames each way a place): 23.0 and 23.0 ms at the start of `suburbs-1`, 26.6 and 26.9, 24.1 and 24.3 at two places in `suburbs-3`.
 No difference beyond what the rounds vary. A pistol fight in the street of `suburbs-3` took 36.9 to 41.1 ms (8 times 100 frames, run 236).
 
-In rooms the sliding end was wrong too: they are drawn quickly, so the view out of a window ran away to 40 m. Now five lines go up from the player, one straight and four slanting, one each frame. When at least four meet a wall or a
+In rooms the sliding end was wrong too: they are drawn quickly, so the view out of a window ran away to 40 m. Now five lines go up from the player, one straight and four slanting, one each frame. When at least three meet a wall or a
 mesh, the end does not move out; it may still come back. In two rooms of `EastMall` all five met something and the end stayed at 20 m; at four places outside none or one did. The mall's hall with its
-skylights has two and counts as outside. Not looked at: a room with a window to the street, and every other level.
+skylights has two and counts as outside. Not looked at: every other level.
+
+That did not help the room the user stood in. Its zone had no fog at all: `suburbs-3` has 36 such zones, `suburbs-2` 11, `suburbs-1` 4, `EastMall` 3, and from them everything behind a window was drawn. The log of the
+user's game says 76 to 77 ms a frame at the window with the fence. Now a zone without fog that would take the game's general one (`bUseGlobalFog`) gets it when the level starts, in the color of the level's own zone, as long as the
+distance in the menu is the nearest. Under a roof the fog begins at half of its end instead of 15 %, in all zones, and changes there within a second, so that rooms stay clear. At the same window: 23 to 26 ms, measuring build
+(run 243). Zones with a fog of their own are left alone; `suburbs-3` has three that end at 75 m.

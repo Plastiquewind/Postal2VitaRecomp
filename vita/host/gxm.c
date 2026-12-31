@@ -1152,7 +1152,7 @@ static int dissolves(const d3d_state *s)
     if (!r[RS_FOG] || table == 1 || table == 2 || gpu_no_fade || !now.plain || !r[RS_ZENABLE] || (!s->world[12] && !s->world[13] && !s->world[14])) return 0;
     if (r[RS_ALPHABLEND] && !(r[RS_SRCBLEND] == 5 && r[RS_DESTBLEND] == 6) && !(r[RS_SRCBLEND] == 2 && r[RS_DESTBLEND] == 1)) return 0;
     memcpy(&start, &r[RS_FOGSTART], 4); memcpy(&end, &r[RS_FOGEND], 4);
-    if (end < 1599 || end > 3201 || start - .15f * end > 2 || start - .15f * end < -2) return 0;
+    if (end < 1599 || end > 3201 || start < .15f * end - 2 || start > .5f * end + 2) return 0;
     const float *w = s->world, *v = s->view;
     float away = 0;
     for (int i = 0; i < 3; ++i) { const float d = w[12] * v[i] + w[13] * v[4 + i] + w[14] * v[8 + i] + v[12 + i]; away += d * d; }
