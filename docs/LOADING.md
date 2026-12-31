@@ -207,6 +207,8 @@ stays until the first picture with something in it.
 stay in `build/art`. With a game in another language than English, put the English `Textures/P2Misc_Full.utx` into `game_pc/english/Textures`: the
 icon's stone is only there. The library pictures come from `game_pc/art`, or else from Steam's cache. If something is missing, the build warns and packs none
 of them. They reach the console only by installing the package, not by replacing `eboot.bin`.
+Over an app that was first installed without them, the Vita takes only the new icon: its own copy in `ur0:appmeta/PSTL00002` got no `livearea` folder
+(30 December). Then delete the app on the home screen and install the package again. The game files and saves in `ux0:data/postal2` are not part of the app.
 
 ## Changes to the game's files
 
