@@ -2,7 +2,7 @@
 Installs build/vita/eboot.bin, which must be built with P2_PHASES=1; install the usual build afterwards. The player shoots, is hunted by the police and may die;
 nothing of it is saved, but the start writes over the autosave (a copy is kept).
 
-usage: python tools/vita_trial.py NAME [1: strip and calls, 2: scene_walk.c, 3: drawn_objects.c, 4: sound, 5: sounds heard or not, 6: fewer updates of sound, 7: of people, 8: scripts]
+usage: python tools/vita_trial.py NAME [1: strip and calls, 2: scene_walk.c, 3: drawn_objects.c, 4: sound, 5: sounds heard or not, 6: fewer updates of sound, 7: of people, 8: scripts, 29: sound on the fourth core or the third]
        more numbers after the first: each gets its turn in the same places, 24 s each, without the shooting
 """
 import sys,time,subprocess,re,io; sys.path.insert(0,'tools')

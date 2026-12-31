@@ -8,6 +8,7 @@
 #ifdef __vita__
 #include "sampler.h"
 #include <psp2/audioout.h>
+#include <psp2/kernel/cpu.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
@@ -67,12 +68,52 @@ void sound_memory_free(void *p)
 /* The long waits are those of the threads here, which sleep while the profiler runs (sampler_vita.c). */
 void sound_wait(uint32_t microseconds) { do sceKernelDelayThread(microseconds); while (microseconds >= 20000 && sampler_on); }
 
+/* The fourth processor belongs to the system. The plugin CapUnlocker lets programs use it; then all threads of sound run there, and the third has
+ * more time for the helpers of the game. Without the plugin they run on the third. A thread that is tried there says whether it works. */
+static int where_am_i(SceSize size, void *arguments) { (void)size; (void)arguments; return sceKernelGetCpuId(); }
+static int sound_core(void)
+{
+    static int mask;
+    if (mask) return mask;
+    mask = SCE_KERNEL_CPU_MASK_USER_2;
+    if (guest_command_line && strstr(guest_command_line, "-threecores")) return mask;
+    int core = -1, r = sceKernelCreateThread("fourth core", where_am_i, 0x10000100 - 30, 0x1000, 0, SCE_KERNEL_CPU_MASK_SYSTEM, NULL);
+    if (r >= 0) {
+        const SceUID id = r;
+        SceUInt timeout = 200000;
+        r = sceKernelStartThread(id, 0, NULL);
+        if (r >= 0) r = sceKernelWaitThreadEnd(id, &core, &timeout);
+        if (r >= 0 && core == 3) mask = SCE_KERNEL_CPU_MASK_SYSTEM;
+        sceKernelDeleteThread(id);
+    }
+    host_log("sound: on the %s processor (%08X, %d)\n", mask == SCE_KERNEL_CPU_MASK_SYSTEM ? "fourth" : "third", (unsigned)r, core);
+    return mask;
+}
+#ifdef PHASES
+static SceUID threads[8];
+static volatile int on_third;
+void sound_core_third(int third)            /* the trial in phases.c */
+{
+    if (sound_core() != SCE_KERNEL_CPU_MASK_SYSTEM || third == on_third) return;
+    for (int i = 0; i < 8; ++i) {
+        const int r = threads[i] > 0 ? sceKernelChangeThreadCpuAffinityMask(threads[i], third ? SCE_KERNEL_CPU_MASK_USER_2 : SCE_KERNEL_CPU_MASK_SYSTEM) : 0;
+        if (r < 0) host_log("sound: a thread stays where it is: %08X\n", (unsigned)r);
+    }
+    on_third = third;
+}
+#endif
+
 static int enter(SceSize size, void *arguments) { (void)size; (*(void (**)(void))arguments)(); return 0; }
 int sound_thread(const char *name, void (*run)(void), int above)
 {
     /* The system takes at most 32 above or below the usual priority. */
-    SceUID id = sceKernelCreateThread(name, enter, 0x10000100 - (above ? 30 : 2), 0x10000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
-    if (id >= 0 && sceKernelStartThread(id, sizeof run, &run) >= 0) return 1;
+    SceUID id = sceKernelCreateThread(name, enter, 0x10000100 - (above ? 30 : 2), 0x10000, 0, sound_core(), NULL);
+    if (id >= 0 && sceKernelStartThread(id, sizeof run, &run) >= 0) {
+#ifdef PHASES
+        for (int i = 0; i < 8; ++i) if (!threads[i]) { threads[i] = id; break; }
+#endif
+        return 1;
+    }
     host_log("sound: no thread %s (%08X)\n", name, (unsigned)id);
     return 0;
 }
@@ -83,7 +124,25 @@ static void play(void)
     static int16_t mixed[2][SOUND_FRAMES * 2] __attribute__((aligned(64)));
     for (int i = 0;; i ^= 1) {
         if (sampler_on) sound_wait(20000);
+#ifdef PHASES
+        /* how long a mix takes on each processor, with what comes between; later than the 23 ms of a buffer it is heard as a gap */
+        static struct { uint32_t times, us, most, late; } core[4];
+        static uint32_t rounds;
+        const uint64_t began = host_ticks_us();
+#endif
         sound_mix(mixed[i]);
+#ifdef PHASES
+        const uint32_t took = (uint32_t)(host_ticks_us() - began);
+        const int c = sceKernelGetCpuId() & 3;
+        ++core[c].times; core[c].us += took;
+        if (took > core[c].most) core[c].most = took;
+        core[c].late += took > SOUND_FRAMES * 1000000ull / SOUND_RATE;
+        if (++rounds % 430 == 0) {
+            for (int k = 0; k < 4; ++k) if (core[k].times)
+                host_log("MIX on core %d: %u times, %u us, at most %u, %u late\n", k, (unsigned)core[k].times, (unsigned)(core[k].us / core[k].times), (unsigned)core[k].most, (unsigned)core[k].late);
+            memset(core, 0, sizeof core);
+        }
+#endif
         if (sceAudioOutOutput(port, mixed[i]) < 0) sound_wait(20000);      /* waits until the buffer before has been played */
     }
 }

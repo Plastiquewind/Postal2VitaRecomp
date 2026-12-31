@@ -30,7 +30,7 @@ void music_report(void);
 int sound_out_start(void);                      /* starts the thread that calls sound_mix */
 void *sound_memory(uint32_t size);              /* from memory outside the game's heap; NULL when that is full */
 void sound_memory_free(void *p);
-int sound_thread(const char *name, void (*run)(void), int above);   /* on the third core; above: before others there */
+int sound_thread(const char *name, void (*run)(void), int above);   /* on the fourth core or the third; above: before others there */
 void sound_wait(uint32_t microseconds);
 
 /* A lock for a few microseconds, up to the time of mixing one voice. */

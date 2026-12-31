@@ -11,7 +11,7 @@ The game's own `ALAudio.dll` decides what plays, where and how loud. It is trans
 
 - **Mixer:** 44.1 kHz, stereo, 1024 frames at a time, up to 64 voices as in the game's settings. Distance and Doppler effect follow OpenAL 1.1. When all voices together
   are too loud, the whole gets quieter for a moment.
-- **Threads:** the mixer and the music's decoder run on the third processor. The game's thread is tied to the first one, the renderer's to the second.
+- **Threads:** the mixer, the music's decoder and the reader of samples run on the fourth processor when the plugin CapUnlocker allows it, otherwise on the third. The game's thread is tied to the first one, the renderer's to the second.
 - **Music:** `ov_read` gives the game a note of 16 bytes for each piece. The mixer finds the decoder's memory through it, so nothing is copied.
 - **Memory** lies outside the game's heap: pieces of 8 MB, up to three, each taken when the ones before are full. A sound of more than 2 MB has a block of its own
   and gives it back. That is for films, whose sound is one piece (17 MB in `MovieIntro`).
@@ -51,6 +51,23 @@ In `vita/host/sound_actors.c`, compared with the original on the PC (`boot_check
 
 In a fight the search made up about half of sound's cost. The small functions that `Update` calls about 70 times for each voice are written out where they are called
 (`ELEMENTS` in `tools/tune.py`), and `ALAudio` is not compiled by the recorded counts, which come from runs without sound; both together gained little.
+
+## On the fourth processor (run 244, 1 January 2027)
+
+The fourth processor belongs to the system. With the plugin CapUnlocker a program may use it. Before the first thread of sound starts, `sound_out.c` tries a thread there and asks it where it runs; if that
+fails, sound stays on the third processor as before. `-threecores` on the command line keeps it there in any case. The log says which one it is.
+
+`do trial 29` in a measuring build moves the threads every 8 frames between the two, in `suburbs-3`, 60 frames each way a round:
+
+| place | rounds | fourth, ms a frame | third, ms a frame | rounds in which the fourth was faster |
+| --- | --- | --- | --- | --- |
+| three places in the street, quiet | 31 | 29.1 | 30.0 | 31 |
+| pistol fight | 12 | 35.5 | 36.0 | 10 |
+
+The likely reason for the gain, not measured by itself: the helpers on the third processor no longer wait for the mixer. A mix itself takes longer on the fourth, 5.7 ms instead of 4.9 with 64 voices. While the two took turns
+none took longer than the 23 ms of a buffer. Before that, one of some 2,150 on the fourth did, with 23.7 ms; its cause was not looked for.
+
+Not tested: a console without CapUnlocker, films, other levels, and how it sounds to the ear, as the run was silent.
 
 ## Tests
 
