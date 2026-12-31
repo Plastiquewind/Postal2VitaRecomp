@@ -597,7 +597,8 @@ static struct { uint32_t mesh, skin, first, count; float reach; } model[MODELS];
 static uint16_t model_piece[MODEL_PIECES];
 static struct { uint16_t model, lit; uint32_t ambient, in_view; float reach, world[16]; } shown[SHOWN];
 static void puff_new(uint32_t actor);
-static uint32_t puffs;
+static void glow_new(uint32_t actor);
+static uint32_t puffs, lamp_glows;
 static uint32_t things, models, model_pieces, shown_things, split, things_in_view, thing_draws, things_noted;
 static uint64_t things_time;
 static uint32_t level_noted;
@@ -656,7 +657,7 @@ static void things_note(uint32_t level)
         of.skins = object_variable("Actor", "Skins");
     }
     const uint32_t list = MEM32(level + 0x2C), count = MEM32(level + 0x30);
-    for (uint32_t i = 2; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); }
+    for (uint32_t i = 2; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); glow_new(MEM32(list + 4 * i)); }
     things_noted = 1; level_noted = level;
 }
 static void things_find_models(void)
@@ -1234,9 +1235,9 @@ static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
     float eye[3];
     for (int k = 0; k < 3; ++k) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
     /* new ones come at the end of the list; a part of the rest is looked through in each frame, for those that got a mesh later */
-    for (uint32_t i = count_before < count ? count_before : count; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); }
+    for (uint32_t i = count_before < count ? count_before : count; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); glow_new(MEM32(list + 4 * i)); }
     count_before = count;
-    for (uint32_t i = 0; i < 64; ++i) { if (++next >= count) next = 2; if (next < count) { thing_new(MEM32(list + 4 * next), 0); puff_new(MEM32(list + 4 * next)); } }
+    for (uint32_t i = 0; i < 64; ++i) { if (++next >= count) next = 2; if (next < count) { thing_new(MEM32(list + 4 * next), 0); puff_new(MEM32(list + 4 * next)); glow_new(MEM32(list + 4 * next)); } }
     shown_things = 0; learning = 0; ++frame_number;
     for (uint32_t i = 0; i < things; ++i) {
         thing_kept *t = &thing[i];
@@ -1289,6 +1290,44 @@ static void puff_new(uint32_t a)
     for (uint32_t i = 0; i < puffs; ++i) if (puff[i].number == number) { puff[i].actor = a; return; }
     puff[puffs].actor = a; puff[puffs++].number = number;
 }
+/* The glow around lamps. While the game walks through a scene it puts lamps in view on a list (98475A8B); at the end of the scene one function asks which of them the
+ * eye sees, lets the glows come and go softly, and draws them. Here the list is filled from the lamps of the level that have a glow. */
+#define GLOWS 0x9884E480u
+#define GLOW_ADD 0x982231FCu                /* GLOWS.(lamp) */
+#define GLOW_DRAW 0x9822303Fu               /* GLOWS.(scene, renderer) */
+#define HAS_GLOW 0x1DCu                     /* bit 4 */
+#define GLOW_SKINS 0x17Cu
+#define GLOW_LIMITED 0x1D4u                 /* 0: seen from everywhere, else only within the lamp's radius */
+#define RADIUS 0x70u                        /* AActor's method */
+static struct { uint32_t actor, number; } lamp_glow[256];
+static void glow_new(uint32_t a)
+{
+    if (!a || !(MEM8(a + HAS_GLOW) & 4) || !MEM32(a + GLOW_SKINS) || lamp_glows == 256) return;
+    for (uint32_t i = 0; i < lamp_glows; ++i) if (lamp_glow[i].actor == a) return;
+    lamp_glow[lamp_glows].actor = a; lamp_glow[lamp_glows++].number = MEM32(a + 4);
+}
+static uint32_t glows_add(uint32_t scene, const world_camera *c)
+{
+    const uint32_t objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
+    const float *eye = (const float *)GPTR(scene + 0x190);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < lamp_glows; ++i) {
+        const uint32_t a = lamp_glow[i].actor;
+        if (lamp_glow[i].number >= last || MEM32(objects + 4 * lamp_glow[i].number) != a || MEM32(a + of.gone) & of.gone_bit) { lamp_glow[i--] = lamp_glow[--lamp_glows]; continue; }
+        const float x = MEMF(a + PLACE) - eye[0], y = MEMF(a + PLACE + 4) - eye[1], z = MEMF(a + PLACE + 8) - eye[2], far = x * x + y * y + z * z;
+        if (!(MEM8(a + HAS_GLOW) & 4) || !in_picture(c, x, y, z, 0)) continue;
+        if (MEMF(a + GLOW_LIMITED) != 0) {
+            g_ecx = a;
+            guest_call(method(a, RADIUS), 0, NULL, 1);
+            const float radius = (float)st_pop();
+            if (far >= radius * radius) continue;
+        }
+        if (n++ == 64) break;
+        g_ecx = GLOWS;
+        guest_call(GLOW_ADD, 1, &a, 1);
+    }
+    return n;
+}
 static void camera_set(uint32_t to, uint32_t which, const float *matrix)
 {
     uint32_t a[17] = {which};
@@ -1299,7 +1338,7 @@ static void camera_set(uint32_t to, uint32_t which, const float *matrix)
 void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
 {
     static uint32_t record[256][0x24] __attribute__((aligned(16)));
-    static uint32_t frames, drawn, most;
+    static uint32_t frames, drawn, most, lamps_added;
     static uint64_t time;
     const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx, objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
     const uint64_t began = host_ticks_us();
@@ -1320,7 +1359,7 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
         list[n].depth = depth; list[n].record = ADDRESS(record[n]); ++n;
     }
     for (uint32_t i = 1; i < n; ++i) { uint32_t k = i; for (x = list[i]; k && list[k - 1].depth < x.depth; --k) list[k] = list[k - 1]; list[k] = x; }
-    if (n) {
+    {
         g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
         camera_set(to, 1, c->view); camera_set(to, 2, c->projection);
         for (uint32_t i = 0; i < n; ++i) {
@@ -1330,6 +1369,18 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
             g_ecx = list[i].record; guest_call(OBJECT_DRAW, 3, a, 1);
             g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
         }
+#ifndef __vita__
+        MEM32(GLOWS + 0x410) = 0;           /* the game's own scene of this frame has filled the list */
+        for (uint32_t i = 0; i < 64; ++i) MEM32(GLOWS + 0x304 + 4 * i) = 0;
+#endif
+        const uint32_t glowing = glows_add(scene, c), a[2] = {scene, to};
+#ifndef __vita__
+        host_log("WORLD %u of %u lamps have their glow in the picture\n", (unsigned)glowing, (unsigned)lamp_glows);
+#endif
+        lamps_added += glowing;
+        g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
+        g_ecx = GLOWS; guest_call(GLOW_DRAW, 2, a, 1);      /* also without a lamp in view: glows fade */
+        g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
         g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
     }
 #ifndef __vita__
@@ -1340,7 +1391,30 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
     g_eax = eax; g_ecx = ecx; g_edx = edx;
     drawn += n; time += host_ticks_us() - began;
     if (n > most) most = n;
-    if (++frames == 200) { host_log("WORLD particles: %u known, %u drawn a frame, at most %u, in %u us\n", (unsigned)puffs, (unsigned)(drawn / 200), (unsigned)most, (unsigned)(time / 200)); frames = drawn = most = 0; time = 0; }
+    if (++frames == 200) { host_log("WORLD particles: %u known, %u drawn a frame, at most %u, %u of %u glows, in %u us\n", (unsigned)puffs, (unsigned)(drawn / 200), (unsigned)most, (unsigned)(lamps_added / 200), (unsigned)lamp_glows, (unsigned)(time / 200)); frames = drawn = most = lamps_added = 0; time = 0; }
+}
+/* "do poses N": where some bones of the nearest people were in the last drawing, by whichever way it was drawn, for so many frames; to find jumps. */
+int world_test_poses;
+void world_test_poses_note(void)
+{
+    if (world_test_poses <= 0 || !level_noted) return;
+    --world_test_poses;
+    const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx, objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
+    uint32_t told = 0;
+    for (uint32_t i = 0; i < folks && told < 6; ++i) {
+        const uint32_t a = folk[i];
+        if (folk_number[i] >= last || MEM32(objects + 4 * folk_number[i]) != a || MEM8(a + DRAWN_AS) != 2 || !MEM32(a + MESH) || (MEM32(a + BASE) && MEM32(a + ON_BONE))) continue;
+        const float now = MEMF(MEM32(a + 0x80) + 0x2C4);
+        if (now - MEMF(a + DRAWN_AT) > .1f) continue;
+        g_ecx = MEM32(a + MESH);
+        const uint32_t instance = guest_call(method(MEM32(a + MESH), INSTANCE), 1, (uint32_t[]){a}, 1);
+        if (!instance || method(instance, POSE) != PERSON_POSE || MEM32(instance + 0xB4) < 10) continue;
+        const float *b = GPTR(MEM32(instance + 0xB0));
+        ++told;
+        host_log("POSE %u %.4f bones %.2f %.2f %.2f, %.2f %.2f %.2f at %.1f %.1f %.1f\n", (unsigned)folk_number[i], (double)now, (double)b[0], (double)b[1], (double)b[2], (double)b[108], (double)b[109], (double)b[110],
+                 (double)MEMF(a + PLACE), (double)MEMF(a + PLACE + 4), (double)MEMF(a + PLACE + 8));
+    }
+    g_eax = eax; g_ecx = ecx; g_edx = edx;
 }
 /* For the game's thread, before each drawing of the main scene. */
 void world_test_scene(world_camera *c, uint32_t scene)
@@ -1384,7 +1458,7 @@ static void frame_over(void)
         memset(all->table, 0, sizeof all->table);
         pieces = looks = places = own_used = lits = 0;
     }
-    if (!ready) { things = things_noted = folks = puffs = 0; memset(known, 0, sizeof known); }
+    if (!ready) { things = things_noted = folks = puffs = lamp_glows = 0; memset(known, 0, sizeof known); }
     draws = 0;
 }
 

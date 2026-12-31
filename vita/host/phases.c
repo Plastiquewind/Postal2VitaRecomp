@@ -218,6 +218,9 @@ void phases_command(const char *command)
     uint32_t level;
 #ifdef PHASES
     if (!strncmp(command, "hud ", 4)) { hud_tree_next = command[4] == '1'; return; }
+#ifdef WORLD_TEST
+    if (!strncmp(command, "poses ", 6)) { extern int world_test_poses; world_test_poses = atoi(command + 6); return; }
+#endif
     if (!strncmp(command, "trial ", 6)) { trial = atoi(command + 6); return; }
 #endif
 #ifdef FIGHTS
@@ -871,6 +874,7 @@ static void run(int part, recomp_func_t original)
 #ifdef WORLD_TEST
     if (part == PART_sub_983E3DE0 && !root_open) {          /* the test draws between two drawings of the game */
         world_test_wait();
+        { extern void world_test_poses_note(void); world_test_poses_note(); }
         root_open = 1; run(part, original); root_open = 0;
         second_core_wait();
         world_test_learnt();

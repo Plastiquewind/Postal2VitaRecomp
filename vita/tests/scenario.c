@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* Plays steps in a run on the PC. `shot NAME` draws a frame and saves it as NAME.ppm. P2_STEPS="40:exit|100:open ?load=21" does each step so many frames after the last one:
  * a console command, or `exit`, which lets the player touch the first level exit (Telepad) as if walking through it, or
  * `pad BUTTONS LEFT_X LEFT_Y RIGHT_X RIGHT_Y TRIGGERS`, which holds the controller so until the next such step: buttons in hexadecimal as in
@@ -5,6 +6,7 @@
  * `tap X Y` touches the screen for 50 ms, `finger X Y` puts a finger down, `finger` lifts it; `swipe FROM TO MS` moves one over the back.
  * `blast` blows up the nearest car, `cars` lists them, `meshes` tries lines around every static mesh of the level (mesh_checks.c); these work on the console too, as `do blast`.
  * `oldheads` lets sounds that are heard for the first time read their heads from the card again (sound_heads.c), as `do oldheads` on the console.
+ * `find TEXT` lists the actors whose class, mesh or texture has TEXT in its name.
  * `give CLASS` gives the player a weapon, as Inventory.RifleWeapon; `state` shows the states of the player and of rifles.
  * `go X Y Z YAW` puts the player there, looking that way (0 to 65535).
  * `hurt` shows the red edges of a hit from all sides, one after the other, and the badge of the wanted level.
@@ -123,6 +125,26 @@ static void list_actors(uint32_t level)
     }
 }
 
+/* `find TEXT`: actors whose class, mesh, texture or tag has TEXT in its name, those that never move too. */
+static void find_actors(uint32_t level, const char *text)
+{
+    const uint32_t list = MEM32(level + 0x2C), count = MEM32(level + 0x30), tag = object_variable("Actor", "Tag"), texture = object_variable("Actor", "Texture");
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t a = MEM32(list + 4 * i);
+        char name[4][64] = {"", "", "", ""};
+        if (!a) continue;
+        object_name(name[0], CLASS(a));
+        if (MEM32(a + 0x150)) object_name(name[1], MEM32(a + 0x150));
+        if (MEM32(a + 0x14C)) object_name(name[2], MEM32(a + 0x14C));
+        if (texture && MEM32(a + texture)) object_name(name[3], MEM32(a + texture));
+        for (int k = 0; k < 4; ++k) if (strcasestr(name[k], text)) {
+            fprintf(stderr, "FOUND %s static %s mesh %s texture %s tag %u at %.0f %.0f %.0f turned %u\n", name[0], name[1], name[2], name[3], (unsigned)(tag ? MEM32(a + tag) : 0),
+                    (double)MEMF(a + 0xE0), (double)MEMF(a + 0xE4), (double)MEMF(a + 0xE8), (unsigned)(MEM32(a + 0xF0) & 65535));
+            break;
+        }
+    }
+}
+
 /* `state`: where the engine keeps the state of the player and of the weapon, and what a variable that is one bit looks like. */
 static int is_object(uint32_t at)
 {
@@ -212,6 +234,7 @@ void scenario_frame(void)
     if (!strcmp(++step, "exit")) touch_exit(engine);
     else if (!strcmp(step, "end")) host_exit(0);
     else if (!strcmp(step, "actors")) list_actors(level);
+    else if (!strncmp(step, "find ", 5)) find_actors(level, step + 5);
     else if (!strcmp(step, "state")) states();
     else if (!strncmp(step, "go ", 3)) phases_go(step + 3);
     else if (!strncmp(step, "give ", 5)) phases_give(step + 5);

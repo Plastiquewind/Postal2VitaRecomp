@@ -1386,3 +1386,19 @@ The fog moves out while frames are quick, so in run 251 both ways drew farther t
 Particles cost the game's thread 0.9 to 1.4 ms for 5 to 8 of them. The copy of what moves costs 2.2 to 6.3 ms in the fight and is the next thing to make cheaper. The pictures of run 252 show the broken window, the glass, the blood and the dead body.
 
 Marks and shadows made by projectors are off in the port anyway (`bUseProjectors=False`). **Open:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, other levels, crowds.
+
+### In the club "Fire in the Hole" (runs 253 to 255, 1 January 2027)
+
+The user named it as a place to look for glitches. It is in `suburbs-3`, about -4650 -12950 -3650, with six people dancing. On the PC, `P2_PAIR` at four directions inside: at most 0.07 % of the pixels differ from the game's at all.
+On the Vita the pictures of both ways laid side by side showed one fault:
+
+- **The glow around lamps was missing.** The game puts the lamps in view on a list while it walks through the scene, and one function at the end draws their glows. The list is now filled from here and the same function called (`glows_add`).
+  On the PC, with the game's own list emptied before, 0.01 % of the pixels or fewer differ by more than 16 at two places with lamps, and 2.6 and 5.6 % did without glows.
+
+Run 255, both ways taking turns of 60 frames with the glows in: at the bar 21.0 to 22.4 ms a frame against 28.5 to 29.7 (5 rounds), in the corner that sees the spotlights 26.5 to 28.0 against 32.7 to 34.2 (4 rounds).
+Particles and glows together take 1.2 to 1.3 ms with four glows in the picture. There was no fault or trap in the log. Glows were looked at in this club only.
+
+**No fault:** the count of blocks that differ in one frame only is high on the dance floor. A log of the bones (`do poses 60`) shows smooth movement in both ways of drawing; the count rises where a bobbing body turns round.
+The bottles behind the bar are missing in the game's own drawing on the Vita, where they are left out as specks, and are there in ours.
+
+**Seen and still open:** when the game has to draw a frame itself to learn a new object, the next picture is the same once more. Many of these frames learn nothing.
