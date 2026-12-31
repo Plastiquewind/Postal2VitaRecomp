@@ -770,7 +770,11 @@ static void learn_draw(const d3d_state *s, const d3d_draw *d)
     model_piece[model_pieces++] = (uint16_t)pieces++;
 }
 static void bodies_learnt(void);
-int world_test_learning(void) { return learning || body_waits(); }
+int world_test_learn_every;                 /* for tests ("do learn N"): one frame in so many as if there were something to learn */
+int world_test_learning(void) { return learning || body_waits() || (world_test_learn_every && frame_number % (uint32_t)world_test_learn_every == 0); }
+static const d3d_surface *muted;
+void world_test_mute(int on) { muted = on ? d3d8_state.target : NULL; }
+int world_test_muted(const d3d_state *s) { return muted && s->target == muted; }
 void world_test_learnt(void)
 {
     moves_match();
@@ -779,7 +783,11 @@ void world_test_learnt(void)
     uint32_t got = 0;
     for (uint32_t n = 0; n < learning; ++n) {
         thing_kept *t = &thing[learnt[n].thing];
-        if (!learnt[n].count) { ++t->tries; t->try_at = frame_number + (30u << (t->tries < 6 ? t->tries : 6)); continue; }
+        if (!learnt[n].count) {
+            char name[64];
+            object_name(name, t->mesh);
+            host_log("WORLD not learnt: %s of actor %u, try %u, at %.0f %.0f %.0f\n", name, (unsigned)t->number, (unsigned)t->tries + 1, (double)t->world[12], (double)t->world[13], (double)t->world[14]);
+            ++t->tries; t->try_at = frame_number + (30u << (t->tries < 6 ? t->tries : 6)); continue; }
         ++got;
         t->lit = learnt[n].lit;
         if (models == MODELS || model_of(t->mesh, t->skin) != UNKNOWN) continue;
@@ -1159,7 +1167,11 @@ static void bodies_learnt(void)
     for (uint32_t n = 0; n < body_learning; ++n) {
         const uint32_t b = body_learnt[n].body;
         got += body[b].passes != 0; draws_got += body[b].passes;
-        if (!body[b].passes) { ++body[b].tries; body[b].try_at = frame_number + (30u << (body[b].tries < 6 ? body[b].tries : 6)); }
+        if (!body[b].passes) {
+            char name[64];
+            object_name(name, body[b].mesh);
+            host_log("WORLD not learnt: body %s, try %u, at %.0f %.0f %.0f\n", name, (unsigned)body[b].tries + 1, (double)body_learnt[n].world[12], (double)body_learnt[n].world[13], (double)body_learnt[n].world[14]);
+            ++body[b].tries; body[b].try_at = frame_number + (30u << (body[b].tries < 6 ? body[b].tries : 6)); }
     }
     host_log("WORLD frame %u: %u of %u bodies learnt, with %u draws; %u bodies, %u looks\n", (unsigned)frame_number, (unsigned)got, (unsigned)body_learning, (unsigned)draws_got, (unsigned)bodies, (unsigned)looks);
     body_learning = 0;

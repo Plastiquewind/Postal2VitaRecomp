@@ -20,9 +20,14 @@ void world_test_particles(uint32_t scene, uint32_t renderer, const world_camera 
 const world_camera *world_test_camera(void);              /* of the world in the picture */
 int world_test_learning(void);              /* the game has to draw this frame itself, once world_test_scene was called */
 void world_test_learnt(void);               /* and has done so */
+/* The game walks through its scene only so that objects become known: what it draws on the picture between these two calls is looked at, but not drawn. The world in the
+ * picture was made with the camera of the update before; the game's own drawing would be ahead of it by one, and the next picture the same once more. */
+void world_test_mute(int on);
+int world_test_muted(const d3d_state *s);
 int world_test_ready(void);                 /* the level was drawn once as a whole, and its pieces are there */
 #else
 #define world_test_draw(s, d) ((void)0)
+#define world_test_muted(s) 0
 #define world_test_present() ((void)0)
 #endif
 #endif

@@ -208,7 +208,7 @@ static int on_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
 static int no_scene, scene_done;
 #ifdef WORLD_TEST
-static int world_on;
+static int world_on, learns_loud;            /* loud: the game's drawing for learning is seen, as before ("do loud 1") */
 #endif
 #endif
 extern int sound_heads_as_before;           /* sound_heads.c; the command `oldheads` */
@@ -219,6 +219,8 @@ void phases_command(const char *command)
 #ifdef PHASES
     if (!strncmp(command, "hud ", 4)) { hud_tree_next = command[4] == '1'; return; }
 #ifdef WORLD_TEST
+    if (!strncmp(command, "loud ", 5)) { learns_loud = atoi(command + 5); return; }
+    if (!strncmp(command, "learn ", 6)) { extern int world_test_learn_every; world_test_learn_every = atoi(command + 6); return; }
     if (!strncmp(command, "poses ", 6)) { extern int world_test_poses; world_test_poses = atoi(command + 6); return; }
 #endif
     if (!strncmp(command, "trial ", 6)) { trial = atoi(command + 6); return; }
@@ -893,7 +895,17 @@ static void run(int part, recomp_func_t original)
             if (!scene_done) copy_for_world(ARG(0));
             learns = world_test_learning();
         }
-        if (learns) { original(); return; }
+        if (learns) {
+            extern uint32_t scene_smallest;             /* scene_walk.c: specks are left out, and could never be learnt */
+            const uint32_t smallest = scene_smallest, scene = ARG(0), renderer = ARG(1);
+            const int quiet = !learns_loud && world_test_inside();
+            scene_smallest = 0;
+            if (quiet && main_scene) { second_core_wait(); world_test_mute(1); }       /* the draws run on another core, later */
+            original();
+            if (quiet && main_scene) { second_core_wait(); world_test_mute(0); world_test_particles(scene, renderer, world_test_camera()); }
+            scene_smallest = smallest;
+            return;
+        }
     }
 #endif
     if (part == PART_sub_984774B0 && no_scene) {

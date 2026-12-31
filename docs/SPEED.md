@@ -1401,4 +1401,17 @@ Particles and glows together take 1.2 to 1.3 ms with four glows in the picture. 
 **No fault:** the count of blocks that differ in one frame only is high on the dance floor. A log of the bones (`do poses 60`) shows smooth movement in both ways of drawing; the count rises where a bobbing body turns round.
 The bottles behind the bar are missing in the game's own drawing on the Vita, where they are left out as specks, and are there in ours.
 
-**Seen and still open:** when the game has to draw a frame itself to learn a new object, the next picture is the same once more. Many of these frames learn nothing.
+**A picture shown twice while turning, fixed (runs 257 and 258).** An object that our renderer does not know is learnt from a frame that the game draws itself. The game draws with the newest camera, while the world from here was made with
+the camera of the update before. So the picture went ahead by one update, and the next one showed the same view once more. Now the game still walks through its scene, but what it draws on the picture is only looked at and not drawn
+(`world_test_mute`); the world from here stays, and particles and glows go over it as always. The game's draws run on another core and later, so its queue has to be empty before the switch in either direction; without that, part of the
+sky and some chairs came through. Specks are not left out in such a frame, or they could never be learnt.
+
+`do learn 8` makes every eighth frame such a frame, and `do loud 1` brings the old way back. The table has the mean change (0 to 255) from one picture to the next while turning, 24 pictures in a row:
+
+| Place | Old way | Now |
+|---|---|---|
+| Dance floor | 8.2 to 12.3, and 0.0 three times | 7.5 to 8.8 |
+| Bar | 7.7 to 13.2, and 0.0 three times | 8.0 to 11.2 |
+
+Such a frame still costs the time of the game's walk through the scene. With every eighth frame one of them, the corner view took 27.4 to 29.0 ms a frame (3 rounds) against 28.0 to 28.2 (2 rounds) without; that is the mean, the single frame was not timed.
+Many of these frames still learn nothing: the log names the objects now (`WORLD not learnt`), and those in the club lie in other rooms, behind walls. Each waits twice as long after a failure, up to 1,920 frames.

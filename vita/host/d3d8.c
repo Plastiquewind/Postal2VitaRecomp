@@ -445,7 +445,7 @@ METHOD_(dev_Clear, 7)
     float z;
     uint32_t bits = ARG(5);
     memcpy(&z, &bits, 4);
-    gpu_clear(&state, ARG(1), ARGP(int32_t, 2), ARG(3), ARG(4), z, ARG(6));
+    if (!world_test_muted(&state)) gpu_clear(&state, ARG(1), ARGP(int32_t, 2), ARG(3), ARG(4), z, ARG(6));
     return 0;
 }
 
@@ -588,7 +588,7 @@ METHOD_(dev_DrawPrimitive, 4)
 {
     const d3d_draw d = {ARG(1), ARG(3), ARG(2), NULL, 0, NULL, 0, 0, 0};
     world_test_draw(&state, &d);
-    gpu_draw(&state, &d);
+    if (!world_test_muted(&state)) gpu_draw(&state, &d);
     return 0;
 }
 METHOD_(dev_DrawIndexedPrimitive, 6)
@@ -596,14 +596,14 @@ METHOD_(dev_DrawIndexedPrimitive, 6)
     if (!state.indices) return INVALID;
     const d3d_draw d = {ARG(1), ARG(5), ARG(4), state.indices->data, state.indices->o.format == F_INDEX32 ? 4 : 2, NULL, 0, ARG(2), ARG(3)};
     world_test_draw(&state, &d);
-    gpu_draw(&state, &d);
+    if (!world_test_muted(&state)) gpu_draw(&state, &d);
     return 0;
 }
 METHOD_(dev_DrawPrimitiveUP, 5)
 {
     const d3d_draw d = {ARG(1), ARG(2), 0, NULL, 0, ARGP(uint8_t, 3), ARG(4), 0, 0};
     world_test_draw(&state, &d);
-    gpu_draw(&state, &d);
+    if (!world_test_muted(&state)) gpu_draw(&state, &d);
     bind(&state.stream[0].buffer, NULL);
     return 0;
 }
@@ -611,7 +611,7 @@ METHOD_(dev_DrawIndexedPrimitiveUP, 9)
 {
     const d3d_draw d = {ARG(1), ARG(4), 0, ARGP(void, 5), ARG(6) == F_INDEX32 ? 4 : 2, ARGP(uint8_t, 7), ARG(8), ARG(2), ARG(3)};
     world_test_draw(&state, &d);
-    gpu_draw(&state, &d);
+    if (!world_test_muted(&state)) gpu_draw(&state, &d);
     bind(&state.stream[0].buffer, NULL);
     bind(&state.indices, NULL);
     return 0;
