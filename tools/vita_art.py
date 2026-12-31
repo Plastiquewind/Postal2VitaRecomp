@@ -138,11 +138,11 @@ def icon():
     return ground.convert("RGB").crop((71, 71, 361, 361)).resize(SIZES["icon0.png"], Image.LANCZOS)
 
 
-def hero(size, right):
-    """The wide library picture at full height, from its right end (the figures) or near its left end (the face)."""
+def hero(size):
+    """The wide library picture at full height, from near its left end, where the face is."""
     picture = library("library_hero.jpg").convert("RGB")
     width = round(picture.height * size[0] / size[1])
-    left = picture.width - width if right else picture.width // 32
+    left = picture.width // 32
     return picture.crop((left, 0, left + width, picture.height)).resize(size, Image.LANCZOS)
 
 
@@ -160,12 +160,11 @@ def add_title(picture, width, x, y):
     return picture
 
 
-def starting():
-    return add_title(hero(SIZES["pic0.png"], right=True), 430, 250, 150)
-
-
-def background():
-    return add_title(ImageEnhance.Brightness(hero(SIZES["bg.png"], right=False)).enhance(.8), 330, 640, 85)
+def scene(name):
+    """The face and the title: the same for the LiveArea background and the picture while the app starts, so that one passes into the other."""
+    width, height = SIZES[name]
+    picture = ImageEnhance.Brightness(hero((width, height))).enhance(.8)
+    return add_title(picture, round(width * .393), width * .762, height * .17)
 
 
 def gate():
@@ -177,7 +176,7 @@ def gate():
 
 def make():
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, draw in (("icon0.png", icon), ("pic0.png", starting), ("bg.png", background), ("startup.png", gate)):
+    for name, draw in (("icon0.png", icon), ("pic0.png", lambda: scene("pic0.png")), ("bg.png", lambda: scene("bg.png")), ("startup.png", gate)):
         picture = draw()
         if picture.size != SIZES[name]:
             raise ValueError(f"{name} is {picture.size}")
