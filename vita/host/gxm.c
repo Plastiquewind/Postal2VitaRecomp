@@ -168,6 +168,7 @@ static SceGxmColorSurface coarse_surface;
 static SceGxmTexture coarse_texture;
 static SceGxmSyncObject *coarse_sync;
 
+void scene_choose_smallest(uint32_t us);     /* scene_walk.c: the same for the game's side */
 static void choose_size(void)
 {
     enum { LEAST = 5, SLOW = 28000, BEHIND = 3500, LATE = 3, CALM = 90, LONGEST_CALM = 1440 };
@@ -176,6 +177,7 @@ static void choose_size(void)
     const uint64_t now_us = host_ticks_us(), whole = now_us - before, waited = blocked;
     const uint32_t old = eighths;
     before = now_us; blocked = 0;
+    scene_choose_smallest((uint32_t)(whole < 1000000 ? whole : 1000000));
     if (gpu_eighths_fixed) eighths = (uint32_t)gpu_eighths_fixed;
     else if (whole < 500000) {              /* not after loading */
         ++since_raised;

@@ -205,6 +205,7 @@ void phases_command(const char *command)
     if (!strncmp(command, "survey ", 7)) { survey = atoi(command + 7); return; }
     if (!strncmp(command, "setting ", 8)) { survey_set(atoi(command + 8)); return; }
 #if defined(PHASES) && defined(__vita__)
+    if (!strncmp(command, "small ", 6)) { extern int scene_smallest_fixed; scene_smallest_fixed = atoi(command + 6); return; }    /* scene_walk.c */
     if (!strncmp(command, "size ", 5)) { extern int gpu_eighths_fixed; gpu_eighths_fixed = atoi(command + 5); return; }    /* gxm.c */
 #endif
     if (!strncmp(command, "tour ", 5)) {

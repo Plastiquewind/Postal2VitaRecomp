@@ -257,6 +257,34 @@ enum { ALL_SEEN = 1 };                      /* no list lies there */
 
 #define FETCH(address) __builtin_prefetch(GPTR(address))
 
+/* Loose things that are specks on the screen are left out while frames are late: a shop has 220 films on its shelves, each an
+ * object of its own that costs 0.1 ms wherever it lies. The limit, in pixels across, goes up step by step while frames take
+ * longer than 34 ms, and down while they take less than 22, so that it comes to rest between. Whatever hangs on something that
+ * can move stays: heads, weapons, what people wear. */
+#define MOST_PIXELS 20
+uint32_t scene_smallest;
+int scene_smallest_fixed = -1;              /* for tests: this limit and no other */
+static int speck(uint32_t object, uint32_t ball, uint32_t eye)
+{
+    if ((MEM8(object + 0x28) & 1) || !MEM32(object + 0x150) || MEM32(object + 0x14C)) return 0;     /* does not move; static mesh, and no other one */
+    const uint32_t base = MEM32(object + 0x9C);
+    if (base && !(MEM8(base + 0x28) & 1)) return 0;
+    const float x = MEMF(ball) - MEMF(eye), y = MEMF(ball + 4) - MEMF(eye + 4), z = MEMF(ball + 8) - MEMF(eye + 8);
+    const float across = 960.0f * MEMF(ball + 12), limit = (float)scene_smallest;       /* at 90 degrees from left to right */
+    return across * across < limit * limit * (x * x + y * y + z * z);
+}
+void scene_choose_smallest(uint32_t us);
+void scene_choose_smallest(uint32_t us)     /* after each frame, with its time */
+{
+    static uint32_t late, early;
+    if (scene_smallest_fixed >= 0) { scene_smallest = (uint32_t)scene_smallest_fixed; return; }
+    if (us > 200000) return;                /* loading */
+    late = us > 34000 ? late + 1 : 0;
+    early = us < 22000 ? early + 1 : 0;
+    if (late >= 4 && scene_smallest < MOST_PIXELS) { scene_smallest = scene_smallest ? scene_smallest + 1 : 6; late = 0; }
+    if (early >= 30 && scene_smallest) { scene_smallest = scene_smallest > 6 ? scene_smallest - 1 : 0; early = 0; }
+}
+
 /* Goes through the list and returns the first item that the translated code must look at, or 0. */
 static uint32_t look_at(uint32_t walk, uint32_t zone, uint32_t item)
 {
@@ -285,6 +313,7 @@ static uint32_t look_at(uint32_t walk, uint32_t zone, uint32_t item)
         if (!MEM32(d + 0x78)) {
             if (!sees_box(views, d + 0x48)) continue;
             if (MEM32(d + 0x7C) || (MEM8(object + 0x3F) == 0xB && MEM32(object + 0x188))) { settled[index].walk = 0; return item; }
+            if (scene_smallest && speck(object, d + 0x64, SCENE + EYE)) { settled[index].show = ALL_SEEN; continue; }
             put(SEEN, d);
             MEM32(d + 0x78) = 1;
         }
