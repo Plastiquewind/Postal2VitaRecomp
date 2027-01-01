@@ -47,7 +47,7 @@ The code changes since run 17 gain about 4 ms at the start view, which is close 
 One run per row; in the medium run the camera had moved a little (`build/console/settings_compare.png`), so its 135 ms is approximate.
 
 - Medium (`build/console/ini/Postal2.medium.ini`): fog ends at 4800 (60 m) instead of 8000 (100 m) and starts at 720 instead of 1000,
-  8 people at most instead of 15, no projectors (projected shadows and lights). The trees at the start stay.
+  8 people at most instead of 15, no projectors (projected shadows and lights; this setting most likely does nothing, since the marks of bullets are still drawn). The trees at the start stay.
 - Light (`Postal2.light.ini`): fog from 600 to 4000 (50 m), and less detail in the world. The trees behind the shed and the bush disappear.
 - Medium was the default from 2026-12-26 to 2026-12-30 (`VITA_SETTINGS` in `tools/boot.py`; the PC test runs use it too). Since then: fog at 30 m, no passers-by (run 141 below).
   The game's Performance menu changes it. `build/console/ini/Postal2.original.ini` holds the earlier settings. Fog distance applies only where a zone uses the general fog.
@@ -1385,7 +1385,7 @@ differed from the game's by more than 16 of 255 without particles and 1.8 % with
 The fog moves out while frames are quick, so in run 251 both ways drew farther than the game does in play: 39 ms is not what the quiet street takes now (29.6 ms in run 244). In run 252 `do keep fog 1` held it.
 Particles cost the game's thread 0.9 to 1.4 ms for 5 to 8 of them. The copy of what moves costs 2.2 to 6.3 ms in the fight and is the next thing to make cheaper. The pictures of run 252 show the broken window, the glass, the blood and the dead body.
 
-Marks and shadows made by projectors are off in the port anyway (`bUseProjectors=False`). **Open:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, other levels, crowds.
+Marks made by projectors are missing too (see "Compared pictures at 60 m" below; an earlier version of this line said that the port turns them off, which is wrong). **Open:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, other levels, crowds.
 
 ### In the club "Fire in the Hole" (runs 253 to 255, 1 January 2027)
 
@@ -1470,4 +1470,27 @@ So a fight is about 5 ms slower at 60 m, and not always at 30 frames a second.
 and 267). It is now taken when the program starts. So the pictures of run 265 at the start of `suburbs-3` compare the game with itself and say nothing; those of its other levels, and of the street of `suburbs-3` after a change of level, are good.
 
 Compared pictures of run 265 (ours against the game's, pixels off by more than 16, fog at 20 m): `suburbs-1` 0.41 %, `Estates` 0.51, `Police` 0.08, `EastMall` 0.16, mostly clouds and the beating heart.
-Not compared at 60 m: our picture with the game's. Not measured: other levels at 60 m, crowds. Open: whether the zones that got a fog (`fog_slides.c`) still need it, and the marks of bullets with our renderer.
+Not measured: other levels at 60 m, crowds. Open: whether the zones that got a fog (`fog_slides.c`) still need it.
+
+**Compared pictures at 60 m** (PC, the same frame drawn both ways, pixels off by more than 16, 1 January 2027):
+
+| View | Before | After the corrections below |
+|---|---|---|
+| `EastMall`, `Police`, `forest`, `suburbs-3` at the start | 0.00 % | not repeated |
+| `suburbs-1` | 0.00 % | 0.00 % |
+| street of `suburbs-3` | 0.05 % | 0.00 % |
+| `Estates` | 0.13 % | 0.04 % |
+| room with a window in `suburbs-3` | 2.38 %, all on the screen of a television that shows noise | not repeated |
+
+Three faults in the light on people and movable things were found and corrected (`world_test.c`):
+
+- The game asks for each lamp near a person whether a wall stands between (`984771C3`). Ours did not, so people were too bright. The answers are kept while neither has moved.
+- The game gives half of the surrounding light, since the materials count it twice. Ours forgot that for movable things, heads among them.
+- Ours took four lamps at most, the shaders take eight. And suns are equally strong, so the order in which they are found decides which are left out; it was the wrong way round.
+
+Left in `Estates`: 199 pixels of a ridge in the colour of the fog, 46 to 70 m away, which the game leaves out and ours draws. Why is not known.
+
+**Marks of bullets** are missing with our renderer. In `EastMall` the game's picture shows a small dark hole where a pistol shot hit the wall, ours shows only the smoke and the sparks. The marks are projectors, which ours does not draw.
+The setting `bUseProjectors=False` is written to the section `Engine.Projectors`, but the class is called `Projector`, so it most likely has no effect.
+
+Not measured on the console: what the corrected light costs. The log line `WORLD lamps on people` counts the questions about walls.

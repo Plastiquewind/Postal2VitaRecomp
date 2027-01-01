@@ -24,8 +24,8 @@
 #define PIECES 14336u                       /* suburbs-3 has 5,765 before walls are cut, 6,781 after, 683 looks and 1,733 places */
 #define LOOKS 1280u
 #define PLACES 4096u
-#define LIT 1024u                           /* different sets of lights that shine on objects */
-#define LAMPS 4u                            /* in a set, the brightest */
+#define LIT 640u                            /* different sets of lights that shine on objects; the most found was 387 */
+#define LAMPS 8u                            /* in a set, the brightest; the shaders take no more */
 #define HEAD offsetof(d3d_state, light)     /* a look is the state without the lights */
 #define FAR_AWAY 60000.0f                   /* a ball larger than this is no piece of a street */
 #define INDEX_ROOM (6u << 20)              /* bytes for the indices of walls and streets, which the engine sends anew for every draw */
@@ -857,6 +857,7 @@ static void thing_show(const thing_kept *t)
 {
     uint32_t color = 0;
     object_light(t->actor, &color);
+    color = color >> 1 & 0x7F7F7F;                          /* the materials count light twice, so the game gives half */
     shown[shown_things].model = t->model; shown[shown_things].lit = t->lit; shown[shown_things].ambient = color | 0xFF000000u; shown[shown_things].reach = t->reach;
     memcpy(shown[shown_things++].world, t->world, 64);
 }
@@ -960,18 +961,46 @@ static uint32_t shape_of(uint32_t lod)
 #define DRAWN_ACTOR 0x98459420u
 /* How bright a lamp is at a part of its reach (98B85630). */
 static float shine(float t) { return t > 1 ? 0 : 2 * (2 * t * t * t - 3 * t * t + 1); }
+/* Whether a lamp reaches someone with bones: nothing of the level stands between the two, as the game asks (984771C3). It asks in every frame; here the answer is kept while
+ * neither has moved. Only the level's own walls count, and those stay; after 16 frames it is asked again all the same, since another level uses the numbers again. */
+#define LINE_CHECK 0x984026B0u              /* ULevel::SingleLineCheck(result, source, end, start, flags, extent) */
+#define ANSWERS 1024u
+static uint32_t lines_asked, lines_kept;
+static int lamp_reaches(uint32_t level, uint32_t a, uint32_t light, int sun)
+{
+    static struct { uint32_t number, light, frame; float at[3], from[3]; int lit; } answer[ANSWERS];
+    static uint32_t result[16] __attribute__((aligned(16)));
+    static float ends[6];
+    const float *at = GPTR(a + PLACE);
+    const uint32_t number = MEM32(a + 4), h = (number * 31 + (light >> 4) * 17) % ANSWERS;
+    for (uint32_t k = 0; k < 3; ++k) ends[k] = sun ? at[k] - MEMF(light + 0x20 + 4 * k) * 65536 : MEMF(light + 0x14 + 4 * k);
+    memcpy(ends + 3, at, 12);
+    if (answer[h].number == number && answer[h].light == light && frame_number - answer[h].frame < 16 && !memcmp(answer[h].at, at, 12) && !memcmp(answer[h].from, ends, 12)) { ++lines_kept; return answer[h].lit; }
+    ++lines_asked;
+    memset(result, 0, sizeof result);
+    g_ecx = level;
+    const int lit = guest_call(LINE_CHECK, 8, (uint32_t[]){ADDRESS(result), a, ADDRESS(ends), ADDRESS(ends + 3), 0x304, 0, 0, 0}, 1) != 0;
+    answer[h].number = number; answer[h].light = light; answer[h].frame = frame_number; answer[h].lit = lit;
+    memcpy(answer[h].at, at, 12); memcpy(answer[h].from, ends, 12);
+    return lit;
+}
 /* The lamps of the rooms that an actor is in, the strongest first (as 98476FF0), given to the graphics chip as by SetLight (98B83A90): its fall-off is only a constant and a
  * share of the distance, so that it is fitted to the near and the far side of the ball. Lamps that come and go, as the flash of a shot, are not in the lists of the rooms. */
-static uint32_t lamps_of(uint32_t a, uint32_t model, const float *ball, d3d_light *to)
+static uint32_t lamps_of(uint32_t a, uint32_t level, uint32_t model, const float *ball, d3d_light *to)
 {
-    uint32_t found[LAMPS], n = 0, most = MEM8(a + 0x185);
-    float best[LAMPS];
+    enum { NEAR_LAMPS = 32 };
+    uint32_t found[NEAR_LAMPS], n = 0, lit = 0, most = MEM8(a + 0x185);
+    float best[NEAR_LAMPS];
     if (MEM8(a + 0x19C) & 1) return 0;
     if (most > LAMPS) most = LAMPS;
     for (uint32_t q = 0; q < MEM32(a + 0xB0); ++q) {
         const uint32_t first = MEM32(MEM32(model + 0xC0) + 20 * MEM32(MEM32(a + 0xAC) + 4 * q) + 4);
         if (first == UINT32_MAX) continue;
-        for (uint32_t i = MEM32(model + 0xCC) + 4 * first; MEM32(i); i += 4) {
+        /* from the last on, as the game's own lists of the rooms: suns are all equally strong, and of equals the last found comes first */
+        uint32_t from = MEM32(model + 0xCC) + 4 * first, i = from;
+        while (MEM32(i)) i += 4;
+        while (i > from) {
+            i -= 4;
             const uint32_t actor = MEM32(i), light = MEM32(actor + 0xD0);
             if (!light || (MEM32(actor + 0x1DC) ^ MEM32(a + 0x1DC)) & 1) continue;
             const float x = MEMF(light + 0x14) - ball[0], y = MEMF(light + 0x18) - ball[1], z = MEMF(light + 0x1C) - ball[2], d = x * x + y * y + z * z, reach = MEMF(light + 0x2C);
@@ -981,14 +1010,16 @@ static uint32_t lamps_of(uint32_t a, uint32_t model, const float *ball, d3d_ligh
             while (k < n && found[k] != light) ++k;
             if (k < n) continue;
             const float worth = sun ? 1e30f : (1 - d / (reach * reach)) * MEMF(actor + 0x1CC);
-            for (k = n < most ? n++ : most; k && best[k - 1] <= worth; --k) if (k < most) { best[k] = best[k - 1]; found[k] = found[k - 1]; }
-            if (k < most) { best[k] = worth; found[k] = light; }
+            for (k = n < NEAR_LAMPS ? n++ : NEAR_LAMPS; k && best[k - 1] <= worth; --k) if (k < NEAR_LAMPS) { best[k] = best[k - 1]; found[k] = found[k - 1]; }
+            if (k < NEAR_LAMPS) { best[k] = worth; found[k] = light; }
         }
     }
-    for (uint32_t k = 0; k < n; ++k) {
+    const int asks_walls = MEM8(a + DRAWN_AS) == 2;
+    for (uint32_t k = 0; k < n && lit < most; ++k) {
         const uint32_t light = found[k], kind = MEM8(MEM32(light) + 0x1CA);
         const int sun = kind == 0x14, cone = kind == 8 || kind == 12;
-        d3d_light *l = &to[k];
+        if (asks_walls && !lamp_reaches(level, a, light, sun)) continue;
+        d3d_light *l = &to[lit++];
         memset(l, 0, sizeof *l);
         l->type = sun ? 3 : cone ? 2 : 1;
         for (int i = 0; i < 3; ++i) l->diffuse[i] = MEMF(light + 4 + 4 * i) * (sun ? .875f : cone ? .1f : .5f);
@@ -1004,7 +1035,7 @@ static uint32_t lamps_of(uint32_t a, uint32_t model, const float *ball, d3d_ligh
         l->attenuation[1] = (at_near - l->attenuation[0]) / near;
         l->diffuse[3] = 1;
     }
-    return n;
+    return lit;
 }
 static uint32_t version = 0x40000000u;
 /* ---- who can be seen
@@ -1114,7 +1145,7 @@ static void person_show(uint32_t a, uint32_t scene, const world_camera *c, int d
         guest_call(DRAWN_ACTOR, 1, &a, 1);
         const uint32_t color = record[0x74 / 4] >> 1 & 0x7F7F7F;                /* the lamps and this count twice for people */
         seen[seens].body = b; seen[seens].mesh = mesh; seen[seens].lod = shape_of(lod); seen[seens].count = count; seen[seens].ambient = color | 0xFF000000u;
-        seen[seens].lamps = lamps_of(a, MEM32(scene + 0x1BC), (const float *)(const void *)&record[0x64 / 4], seen[seens].lamp);
+        seen[seens].lamps = lamps_of(a, MEM32(a + 0x84), MEM32(scene + 0x1BC), (const float *)(const void *)&record[0x64 / 4], seen[seens].lamp);
         seen[seens].bones = bones_kept[bones_used];
         memcpy(seen[seens].bones, from, 48 * count);
         memcpy(seen[seens].world, world, 64);
@@ -1173,6 +1204,7 @@ static void people_copy(uint32_t level, const world_camera *c, uint32_t scene, c
     }
     people_time += host_ticks_us() - began;
     if (++people_frames == 200) {
+        host_log("WORLD lamps on people: %u lines asked in 100 frames, %u answers kept\n", (unsigned)lines_asked, (unsigned)lines_kept); lines_asked = lines_kept = 0;
         host_log("WORLD people: %u known, in 100 frames %u near, %u of them hidden, %u posed, %u things on bones, %u without a look; %u bodies, %u shapes; %u us a frame, %u of them to pose\n", (unsigned)folks, (unsigned)(people_near / 2), (unsigned)(people_hidden / 2),
                  (unsigned)(people_posed / 2), (unsigned)(people_worn / 2), (unsigned)(people_late / 2), (unsigned)bodies, (unsigned)shapes, (unsigned)(people_time / 200), (unsigned)(pose_time / 200));
         people_near = people_hidden = people_posed = people_worn = people_late = people_frames = 0; people_time = pose_time = 0;
