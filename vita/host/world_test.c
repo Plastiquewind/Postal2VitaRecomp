@@ -1429,6 +1429,195 @@ static void camera_set(uint32_t to, uint32_t which, const float *matrix)
     g_ecx = to;
     guest_call(MEM32(MEM32(to) + SET_TRANSFORM), 17, a, 1);
 }
+/* ---- marks of bullets, splashes of blood, and light or shadow thrown on walls: projectors
+ * A projector hands a note (FProjectorRenderInfo) to each part of a wall, each object and each part of the ground that it falls on. The game draws the notes when it walks
+ * through a scene. Here the three functions that hand them out tell who has some, and the game's own functions draw them, over the world from here and before the smoke.
+ * People with notes are counted only. */
+#define MARK_ALIVE 0x98419760u              /* note.(): 0 once its time is over; it is then to be taken off the list, as this has let go of it */
+#define MARK_MATERIAL 0x98454860u           /* note.(scene, material below) */
+#define MARK_WALLS 0x98464020u              /* FBspProjectorDrawList.Render(scene, renderer) */
+#define MARK_MESH 0x9846DE70u               /* (mesh, section, material, renderer), the caller cleans up */
+#define NODE_MARKS 0x84u                    /* of a wall's part, 16 bytes each: the note, and a list of corners if it was cut to size */
+#define ACTOR_MARKS 0x13Cu                  /* the notes */
+#define GROUND_MARKS 0x80u                  /* of a part of the ground, 0x2C bytes each */
+#define SET_LIGHTING 0x24u                  /* methods of the renderer */
+#define SET_MATERIAL 0x3Cu
+#define SET_STREAMS 0x4Cu
+#define SET_INDICES 0x54u
+#define SET_NEW_INDICES 0x58u
+#define DRAW_PART 0x5Cu
+#define MARKED 512u
+static struct { uint32_t model, node; } wall_marked[MARKED];
+static struct { uint32_t actor, number; } actor_marked[MARKED];
+static uint32_t ground_marked[MARKED], walls_marked, actors_marked, grounds_marked;
+void __real_sub_98417890(void);
+void __real_sub_9847F3B0(void);
+void __real_sub_984D7340(void);
+void __wrap_sub_98417890(void);
+void __wrap_sub_9847F3B0(void);
+void __wrap_sub_984D7340(void);
+void __wrap_sub_98417890(void)              /* UModel.AttachProjector(part, note, planes) */
+{
+    const uint32_t model = g_ecx, node = MEM32(g_esp + 4);
+    uint32_t i = 0;
+    while (i < walls_marked && (wall_marked[i].node != node || wall_marked[i].model != model)) ++i;
+    if (i == walls_marked && i < MARKED) { wall_marked[i].model = model; wall_marked[i].node = node; ++walls_marked; }
+    __real_sub_98417890();
+}
+void __wrap_sub_9847F3B0(void)              /* AActor.AttachProjector(projector) */
+{
+    const uint32_t a = g_ecx;
+    uint32_t i = 0;
+    while (i < actors_marked && actor_marked[i].actor != a) ++i;
+    if (i < MARKED) { actor_marked[i].actor = a; actor_marked[i].number = MEM32(a + 4); if (i == actors_marked) ++actors_marked; }
+    __real_sub_9847F3B0();
+}
+void __wrap_sub_984D7340(void)              /* UTerrainSector.AttachProjector(projector, note) */
+{
+    const uint32_t part = g_ecx;
+    uint32_t i = 0;
+    while (i < grounds_marked && ground_marked[i] != part) ++i;
+    if (i == grounds_marked && i < MARKED) ground_marked[grounds_marked++] = part;
+    __real_sub_984D7340();
+}
+/* Takes the notes whose time is over off a list, and says how many are left. */
+static uint32_t marks_left(uint32_t list, uint32_t size, uint32_t take_off)
+{
+    for (uint32_t i = 0; i < MEM32(list + 4);) {
+        g_ecx = MEM32(MEM32(list) + size * i);
+        if (guest_call(MARK_ALIVE, 0, NULL, 1)) { ++i; continue; }
+        g_ecx = list;
+        guest_call(take_off, 2, (uint32_t[]){i, 1}, 1);
+    }
+    return MEM32(list + 4);
+}
+static uint32_t ask_renderer(uint32_t to, uint32_t which, uint32_t count, const uint32_t *args)
+{
+    g_ecx = to;
+    return guest_call(MEM32(MEM32(to) + which), count, args, 1);
+}
+static int ball_in_view(const world_camera *c, const float *ball)
+{
+    const float *v = c->view, r = ball[3], a = c->projection[0], b = c->projection[5], end = c->fog.end > 0 ? c->fog.end : 65536;
+    const float depth = ball[0] * v[2] + ball[1] * v[6] + ball[2] * v[10] + v[14];
+    const float side = fabsf(ball[0] * v[0] + ball[1] * v[4] + ball[2] * v[8] + v[12]), up = fabsf(ball[0] * v[1] + ball[1] * v[5] + ball[2] * v[9] + v[13]);
+    return depth >= -r && depth <= end + r && side * a - depth <= r * sqrtf(a * a + 1) && up * b - depth <= r * sqrtf(b * b + 1);
+}
+static void marks_on_walls(uint32_t scene, uint32_t to, const world_camera *c, uint32_t *drawn)
+{
+    enum { LISTS = 32, PARTS = 64 };
+    /* FBspProjectorDrawList: model, section, number of parts, triangles, parts, note, their places in the lists, whether they are cut to size */
+    static uint32_t list[LISTS][8] __attribute__((aligned(16))), part[LISTS][PARTS], place[LISTS][PARTS];
+    const uint32_t model = MEM32(scene + 0x1BC);
+    uint32_t lists = 0;
+    for (uint32_t i = 0; i < walls_marked; ++i) {
+        if (wall_marked[i].model != model) continue;
+        const uint32_t node = MEM32(model + 0x58) + 0x90 * wall_marked[i].node;
+        if (!marks_left(node + NODE_MARKS, 16, 0x98227D65u)) { wall_marked[i--] = wall_marked[--walls_marked]; continue; }
+        if (MEM32(node + 0x7C) == UINT32_MAX || !ball_in_view(c, (const float *)GPTR(node + 0x44))) continue;
+        for (uint32_t k = 0; k < MEM32(node + NODE_MARKS + 4); ++k) {
+            const uint32_t mark = MEM32(node + NODE_MARKS) + 16 * k, cut = (int32_t)MEM32(mark + 8) > 0, section = MEM32(node + 0x78);
+            const uint32_t triangles = cut ? MEM32(mark + 8) - 2 : MEM8(node + 0x6E) - 2u;
+            uint32_t n = 0;
+            while (n < lists && (list[n][1] != section || list[n][5] != MEM32(mark) || list[n][7] != cut || list[n][2] == PARTS)) ++n;
+            if (n == LISTS) continue;
+            if (n == lists) {
+                ++lists;
+                list[n][0] = model; list[n][1] = section; list[n][2] = list[n][3] = 0; list[n][4] = ADDRESS(part[n]); list[n][5] = MEM32(mark); list[n][6] = ADDRESS(place[n]); list[n][7] = cut;
+            }
+            part[n][list[n][2]] = wall_marked[i].node; place[n][list[n][2]++] = mark; list[n][3] += triangles;
+        }
+    }
+    for (uint32_t n = 0; n < lists; ++n) { g_ecx = ADDRESS(list[n]); guest_call(MARK_WALLS, 2, (uint32_t[]){scene, to}, 1); }
+    *drawn += lists;
+}
+static void marks_on_things(uint32_t scene, uint32_t to, const world_camera *c, uint32_t *drawn, uint32_t *people)
+{
+    static uint32_t record[0x24] __attribute__((aligned(16))), stream[8];
+    static const uint32_t dark[9];
+    const uint32_t objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
+    for (uint32_t i = 0; i < actors_marked; ++i) {
+        const uint32_t a = actor_marked[i].actor;
+        if (actor_marked[i].number >= last || MEM32(objects + 4 * actor_marked[i].number) != a || MEM32(a + of.gone) & of.gone_bit || !marks_left(a + ACTOR_MARKS, 4, 0x982F72C0u)) {
+            actor_marked[i--] = actor_marked[--actors_marked]; continue; }
+        const uint32_t mesh = MEM32(a + STATIC_MESH);
+        if (MEM32(a + of.hidden) & of.hidden_bit) continue;
+        if (MEM8(a + DRAWN_AS) != 8 || !mesh) { ++*people; continue; }
+        g_ecx = ADDRESS(record);
+        guest_call(DRAWN_ACTOR, 1, &a, 1);
+        if (!MEM32(mesh + 0x68) || !ball_in_view(c, (const float *)(const void *)&record[0x64 / 4])) continue;
+        ask_renderer(to, 0, 0, NULL);
+        ask_renderer(to, SET_CULLING, 1, (uint32_t[]){0.0f > MEMF(scene + 0x1B4) * MEMF(ADDRESS(record) + 0x44)});
+        camera_set(to, 0, (const float *)(const void *)&record[1]);
+        uint32_t n = 0;
+        stream[n++] = mesh + 0x60;
+        stream[n++] = MEM32(mesh + 0x128) ? mesh + 0x7C : mesh + 0x98;
+        for (uint32_t k = 0; k < MEM32(mesh + 0xB8) && n < 4; ++k) stream[n++] = MEM32(mesh + 0xB4) + 32 * k;
+        ask_renderer(to, SET_STREAMS, 3, (uint32_t[]){0, ADDRESS(stream), n});
+        ask_renderer(to, SET_INDICES, 2, (uint32_t[]){mesh + 0xC0, 0});
+        for (uint32_t k = 0; k < MEM32(a + ACTOR_MARKS + 4); ++k) for (uint32_t s = 0; s < MEM32(mesh + 0x58); ++s) {
+            if (!MEM16(MEM32(mesh + 0x54) + 20 * s + 0x10)) continue;
+            g_ecx = a;
+            uint32_t below = guest_call(MEM32(MEM32(a) + 0x98), 1, &s, 1);
+            if (!below) below = MEM32(MEM32(mesh + 0xF8) + 12 * s);
+            if (!below) continue;
+            ask_renderer(to, SET_LIGHTING, 9, dark);
+            g_ecx = MEM32(MEM32(a + ACTOR_MARKS) + 4 * k);
+            const uint32_t material = guest_call(MARK_MATERIAL, 2, (uint32_t[]){scene, below}, 1);
+            guest_call(MARK_MESH, 4, (uint32_t[]){mesh, s, material, to}, 0);
+            ++*drawn;
+        }
+        ask_renderer(to, 4, 0, NULL);
+    }
+}
+static void marks_on_ground(uint32_t scene, uint32_t to, const world_camera *c, uint32_t *drawn)
+{
+    static uint32_t stream;
+    static const uint32_t dark[9];
+    for (uint32_t i = 0; i < grounds_marked; ++i) {
+        const uint32_t part = ground_marked[i];
+        if (!marks_left(part + GROUND_MARKS, 0x2C, 0x98383950u)) { ground_marked[i--] = ground_marked[--grounds_marked]; continue; }
+        const float *box = (const float *)GPTR(part + 0x44);
+        float ball[4], r = 0;
+        for (int k = 0; k < 3; ++k) { const float half = (box[3 + k] - box[k]) * .5f; ball[k] = (box[k] + box[3 + k]) * .5f; r += half * half; }
+        ball[3] = sqrtf(r);
+        if (!ball_in_view(c, ball)) continue;
+        ask_renderer(to, 0, 0, NULL);
+        stream = MEM32(MEM32(part + 0x40) + 0x1268) + 0x1C * MEM32(part + 0x8C);
+        for (uint32_t k = 0; k < MEM32(part + GROUND_MARKS + 4); ++k) {
+            const uint32_t mark = MEM32(part + GROUND_MARKS) + 0x2C * k;
+            if (!MEM32(mark + 0x20)) continue;
+            ask_renderer(to, SET_STREAMS, 3, (uint32_t[]){0, ADDRESS(&stream), 1});
+            ask_renderer(to, SET_LIGHTING, 9, dark);
+            g_ecx = MEM32(mark);
+            const uint32_t material = guest_call(MARK_MATERIAL, 2, (uint32_t[]){scene, 0}, 1);
+            ask_renderer(to, SET_MATERIAL, 4, (uint32_t[]){material, 0, 0, 0});
+            const uint32_t first = ask_renderer(to, SET_NEW_INDICES, 2, (uint32_t[]){mark + 4, 0});
+            ask_renderer(to, DRAW_PART, 5, (uint32_t[]){0, first, MEM32(mark + 0x20), MEM32(mark + 0x24), MEM32(mark + 0x28)});
+            ++*drawn;
+        }
+        ask_renderer(to, 4, 0, NULL);
+    }
+}
+static void marks_show(uint32_t scene, uint32_t to, const world_camera *c)
+{
+    static const float still[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    static uint32_t frames, drawn[3], people;
+    static uint64_t time;
+    const uint64_t began = host_ticks_us();
+    camera_set(to, 0, still);
+    marks_on_walls(scene, to, c, &drawn[0]);
+    marks_on_things(scene, to, c, &drawn[1], &people);
+    marks_on_ground(scene, to, c, &drawn[2]);
+    time += host_ticks_us() - began;
+    ++frames;
+#ifdef __vita__
+    if (frames < 200) return;
+#endif
+    host_log("WORLD marks: on %u walls, %u objects, %u parts of the ground; in %u frames %u, %u and %u draws, %u on people left out; %u us a frame\n", (unsigned)walls_marked, (unsigned)actors_marked,
+             (unsigned)grounds_marked, (unsigned)frames, (unsigned)drawn[0], (unsigned)drawn[1], (unsigned)drawn[2], (unsigned)people, (unsigned)(time / frames));
+    frames = drawn[0] = drawn[1] = drawn[2] = people = 0; time = 0;
+}
 void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
 {
     static uint32_t record[256][0x24] __attribute__((aligned(16)));
@@ -1456,6 +1645,7 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
     {
         g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
         camera_set(to, 1, c->view); camera_set(to, 2, c->projection);
+        marks_show(scene, to, c);
         for (uint32_t i = 0; i < n; ++i) {
             const uint32_t turned = 0.0f > MEMF(scene + 0x1B4) * MEMF(list[i].record + 0x44), a[3] = {scene, 0, to};
             g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
@@ -1509,6 +1699,13 @@ void world_test_poses_note(void)
                  (double)MEMF(a + PLACE), (double)MEMF(a + PLACE + 4), (double)MEMF(a + PLACE + 8));
     }
     g_eax = eax; g_ecx = ecx; g_edx = edx;
+}
+/* Whether the game draws projectors itself (a bit of the player's ShowFlags). Not while our renderer learns the level or an object from its draws: they would be taken for
+ * fixed parts, be drawn twice and never go away. */
+void world_test_marks_drawn(uint32_t scene, int yes)
+{
+    const uint32_t flags = MEM32(MEM32(scene + 4) + 0x30) + 0x3F8;
+    MEM32(flags) = yes ? MEM32(flags) | 0x10000000u : MEM32(flags) & ~0x10000000u;
 }
 /* For the game's thread, before each drawing of the main scene. */
 void world_test_scene(world_camera *c, uint32_t scene)
@@ -1595,6 +1792,7 @@ void world_test_forget(void)
     for (uint32_t i = fixed_pieces; all && i < pieces; ++i) if (all->piece[i].copied) { gpu_buffer_free(all->piece[i].indices); free(all->piece[i].indices); }
     for (uint32_t i = 0; i < shapes; ++i) gpu_buffer_free(&shape[i].indices);
     memset(shape, 0, sizeof shape);
+    walls_marked = actors_marked = grounds_marked = 0;
     if (all) memset(all, 0, sizeof *all);
     pieces = looks = fixed_pieces = places = lits = own_used = draws = ready = laid_count = split = 0;
     unseen_left_out = collecting_materials = precached = 0;
@@ -1876,6 +2074,21 @@ int world_test_ready(void) { return ready && pieces; }
 /* On a PC, to look at it: with P2_OURS, all from that number on are drawn over by the test. With P2_PAIR="FOLDER,EVERY" one frame in so many is drawn as the game does,
  * from here without particles, and from here with them, all at the same moment of the game: NUMBER_game.ppm, NUMBER_bare.ppm, NUMBER_ours.ppm. */
 static world_camera of_scene;
+/* With P2_KEEP_MARKS the marks in the lists stay: they last some seconds by the clock, and a picture takes longer here. */
+static void marks_stay(void)
+{
+    for (uint32_t i = 0; i < walls_marked; ++i) {
+        const uint32_t node = MEM32(wall_marked[i].model + 0x58) + 0x90 * wall_marked[i].node;
+        for (uint32_t k = 0; k < MEM32(node + NODE_MARKS + 4); ++k) memset(GPTR(MEM32(MEM32(node + NODE_MARKS) + 16 * k) + 0xC), 0, 8);
+    }
+    for (uint32_t i = 0; i < grounds_marked; ++i)
+        for (uint32_t k = 0; k < MEM32(ground_marked[i] + GROUND_MARKS + 4); ++k) memset(GPTR(MEM32(MEM32(ground_marked[i] + GROUND_MARKS) + 0x2C * k) + 0xC), 0, 8);
+    for (uint32_t i = 0; i < actors_marked; ++i) {
+        const uint32_t a = actor_marked[i].actor, objects = MEM32(GOBJECTS);
+        if (actor_marked[i].number >= MEM32(GOBJECTS + 4) || MEM32(objects + 4 * actor_marked[i].number) != a) continue;
+        for (uint32_t k = 0; k < MEM32(a + ACTOR_MARKS + 4); ++k) memset(GPTR(MEM32(MEM32(a + ACTOR_MARKS) + 4 * k) + 0xC), 0, 8);
+    }
+}
 #include <stdio.h>
 void soft3d_shot(const char *name);
 static void pair_save(const char *kind)
@@ -1903,7 +2116,7 @@ void __wrap_sub_984774B0(void);
 void __wrap_sub_984774B0(void)
 {
     const uint32_t scene = MEM32(g_esp + 4), to = MEM32(g_esp + 8);
-    if (!MEM32(scene + 8)) world_test_scene(&of_scene, scene);
+    if (!MEM32(scene + 8)) { if (getenv("P2_KEEP_MARKS")) marks_stay(); world_test_marks_drawn(scene, ready); world_test_scene(&of_scene, scene); }
     __real_sub_984774B0();
     if (MEM32(scene + 8)) return;
     second_core_wait(); world_test_learnt();

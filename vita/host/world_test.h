@@ -18,6 +18,7 @@ int world_test_inside(void);                /* the picture that the game draws o
 void world_test_draw_over(int without_scene);
 void d3d8_show(void);                       /* d3d8.c */
 void world_test_wait(void);
+void world_test_marks_drawn(uint32_t scene, int yes);
 void world_test_particles(uint32_t scene, uint32_t renderer, const world_camera *c);      /* the game draws them over the world */
 const world_camera *world_test_camera(void);              /* of the world in the picture */
 int world_test_learning(void);              /* the game has to draw this frame itself, once world_test_scene was called */

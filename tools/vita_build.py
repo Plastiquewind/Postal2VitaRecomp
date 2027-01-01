@@ -49,7 +49,7 @@ TIMED = re.findall(r"X\((\w+), \"", PHASES_TEXT.partition("#define OWN(X)")[0])
 PHASES_FLAGS = ["-DPHASES", *(f"-D__wrap_{n}=own_{n}" for n in (*OWN, "sub_98056310"))] if PHASES else []
 if os.environ.get("P2_WORLD"):              # with P2_PHASES: vita/host/world_test.c
     PHASES_FLAGS.append("-DWORLD_TEST")
-    WORLD = ("sub_98B84B40", "sub_98B88A40")
+    WORLD = ("sub_98B84B40", "sub_98B88A40", "sub_98417890", "sub_9847F3B0", "sub_984D7340")
 else:
     WORLD = ()
 # P2_TRIAL=renderer or game: the old and new ways of the renderer, or of the game's own clock readings, take turns, with their times

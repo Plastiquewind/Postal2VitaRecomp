@@ -916,6 +916,7 @@ static void run(int part, recomp_func_t original)
 #endif
     if (part == PART_sub_983E3DE0 && !depth) { new_frame(); if (!no_scene) shown_count = 0; }
 #ifdef WORLD_TEST
+    if (part == PART_sub_984774B0 && !MEM32(ARG(0) + 8)) world_test_marks_drawn(ARG(0), world_test_ready());
     if (part == PART_sub_984774B0 && !world_test_ready() && !MEM32(ARG(0) + 8)) world_test_scene(&camera, ARG(0));
     if (part == PART_sub_984774B0 && no_scene && world_on) {
         const int main_scene = !MEM32(ARG(0) + 8);
@@ -929,9 +930,9 @@ static void run(int part, recomp_func_t original)
             const uint32_t smallest = scene_smallest, scene = ARG(0), renderer = ARG(1);
             const int quiet = !learns_loud && world_test_inside();
             scene_smallest = 0;
-            if (quiet && main_scene) { second_core_wait(); world_test_mute(1); }       /* the draws run on another core, later */
+            if (quiet && main_scene) { second_core_wait(); world_test_mute(1); world_test_marks_drawn(scene, 0); }       /* the draws run on another core, later */
             original();
-            if (quiet && main_scene) { second_core_wait(); world_test_mute(0); world_test_particles(scene, renderer, world_test_camera()); }
+            if (quiet && main_scene) { second_core_wait(); world_test_mute(0); world_test_marks_drawn(scene, 1); world_test_particles(scene, renderer, world_test_camera()); }
             scene_smallest = smallest;
             return;
         }

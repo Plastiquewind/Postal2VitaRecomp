@@ -1385,7 +1385,7 @@ differed from the game's by more than 16 of 255 without particles and 1.8 % with
 The fog moves out while frames are quick, so in run 251 both ways drew farther than the game does in play: 39 ms is not what the quiet street takes now (29.6 ms in run 244). In run 252 `do keep fog 1` held it.
 Particles cost the game's thread 0.9 to 1.4 ms for 5 to 8 of them. The copy of what moves costs 2.2 to 6.3 ms in the fight and is the next thing to make cheaper. The pictures of run 252 show the broken window, the glass, the blood and the dead body.
 
-Marks made by projectors are missing too (see "Compared pictures at 60 m" below; an earlier version of this line said that the port turns them off, which is wrong). **Open:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, other levels, crowds.
+Marks made by projectors were missing too at that time (see "Compared pictures at 60 m" below; an earlier version of this line said that the port turns them off, which is wrong). **Open:** the flash of a shot as a lamp on people, lamps that flicker, a change of level, textures that the game throws away, other levels, crowds.
 
 ### In the club "Fire in the Hole" (runs 253 to 255, 1 January 2027)
 
@@ -1490,7 +1490,25 @@ Three faults in the light on people and movable things were found and corrected 
 
 Left in `Estates`: 199 pixels of a ridge in the colour of the fog, 46 to 70 m away, which the game leaves out and ours draws. Why is not known.
 
-**Marks of bullets** are missing with our renderer. In `EastMall` the game's picture shows a small dark hole where a pistol shot hit the wall, ours shows only the smoke and the sparks. The marks are projectors, which ours does not draw.
+**Marks of bullets** are projectors, and were missing with our renderer. Now it draws what projectors throw on walls, on objects with a fixed mesh and on the ground: marks of bullets, and the lights and shadows that a level has
+from its start. Three functions of the game hand a note to each part that a projector falls on (`98417890` walls, `9847F3B0` actors, `984D7340` ground). They tell which parts have some, and the game's own
+functions draw them over our world, before the smoke. While our renderer learns the level or an object, the game leaves its projectors out (`0x10000000` in `ShowFlags`). Before, those of the start were learnt as fixed parts.
+
+Compared on the PC, ours with the game's picture of the same moment; "off" is the largest difference of a pixel's channel, of 255:
+
+| Place | What is in the picture | Off |
+| --- | --- | --- |
+| `suburbs-3`, near the red car | what the level has from its start; without it 1197 pixels are off by more than 4 | 1 |
+| `EastMall`, wall | holes of two shots | 0 |
+| `suburbs-3`, brick wall | holes of two shots | 2 |
+| `Estates`, ground | a hit, with marks on the ground and on an object | 1 |
+
+Three other pictures, taken just after a shot, had one pixel each that was off (by 12, 35 and 48); the cause was not looked for. The marks last some seconds by the clock, and a picture takes longer on the PC. So they ran out between the game's
+picture and ours, and seemed to be missing; `P2_KEEP_MARKS=1` keeps them for this test, in the PC build only. Without it the notes on two walls were taken off when their time was over. The change from `suburbs-3` to `EastMall`
+went well, and no marks of the old level were left; there were no shots after it.
+
+Not shown by a picture yet: splashes of blood on a wall (one run had a splash in the game's picture only, most likely because it ran out before ours was drawn), and a mark that can be recognized on an object. Projectors on people are counted, not drawn.
+Not measured on the console: what the marks cost there. The log line `WORLD marks` tells it.
 The setting `bUseProjectors=False` is written to the section `Engine.Projectors`, but the class is called `Projector`, so it most likely has no effect.
 
 Not measured on the console: what the corrected light costs. The log line `WORLD lamps on people` counts the questions about walls.
