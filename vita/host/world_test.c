@@ -1810,6 +1810,12 @@ void world_test_forget(void)
     memset(moves, 0, sizeof moves); memset(look_move, 0, sizeof look_move); memset(look_stage, 0, sizeof look_stage);
 }
 
+void world_test_parts_go(void)
+{
+    if (!ready && !pieces) return;
+    host_log("WORLD the renderer throws its parts away\n");
+    world_test_forget();
+}
 static struct { uint32_t frames, draws, triangles, looks, sky; uint64_t picking, drawing, most; } sums;
 static uint32_t bits_of(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 

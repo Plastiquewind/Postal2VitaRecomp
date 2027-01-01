@@ -206,12 +206,21 @@ static void sound_core_third(int third) { (void)third; }
 static int hud_tree_next;
 static int on_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
+#ifdef WORLD_ON
+static int no_scene = 1, scene_done;
+#else
 static int no_scene, scene_done;
+#endif
 #ifdef __vita__
 static int gauge_left, gauge_all;            /* "do gauge 120": the next 120 frames, and the chip's part in them */
 #endif
 #ifdef WORLD_TEST
-static int world_on, learns_loud;            /* loud: the game's drawing for learning is seen, as before ("do loud 1") */
+#ifdef WORLD_ON
+static int world_on = 1;
+#else
+static int world_on;
+#endif
+static int learns_loud;            /* loud: the game's drawing for learning is seen, as before ("do loud 1") */
 #endif
 #endif
 extern int sound_heads_as_before;           /* sound_heads.c; the command `oldheads` */

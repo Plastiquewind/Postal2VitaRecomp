@@ -28,6 +28,7 @@ void world_test_learnt(void);               /* and has done so */
 void world_test_mute(int on);
 int world_test_muted(const d3d_state *s);
 void world_test_forget(void);               /* before a level goes */
+void world_test_parts_go(void);             /* before the renderer throws away its buffers and textures, as when the screen is set up again: our pieces are made of them */
 int world_test_ready(void);                 /* the level was drawn once as a whole, and its pieces are there */
 #else
 #define world_test_draw(s, d) ((void)0)
@@ -35,5 +36,6 @@ int world_test_ready(void);                 /* the level was drawn once as a who
 #define world_test_muted(s) 0
 #define world_test_present() ((void)0)
 #define world_test_forget() ((void)0)
+#define world_test_parts_go() ((void)0)
 #endif
 #endif

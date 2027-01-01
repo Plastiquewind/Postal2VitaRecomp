@@ -1523,6 +1523,10 @@ each, while shooting; the way of the game has its nearer fog, so the two do not 
 picture (`Clear` with depth and stencil), and by then our world is in it. Now this one is left out (`dev_Clear` in `d3d8.c`). The weapon empties the depth alone, and still does. In the pictures after the change the fires are gone, and the weapon is whole.
 The PC test draws our world after the game's scene, so it cannot show such a fault. With the player standing still, 1 to 48 of 130560 pixels differed in one frame only, in 24 frames in a row: no flicker.
 
+**A build for playing.** `P2_PHASES=1 P2_WORLD=2` makes a build in which our renderer is on from the start. The first one crashed in the main menu: the game sets the screen up again there (`SetRes`) and throws away the buffers that our pieces are made of,
+while our thread was drawing them. Now ours lets go of its pieces before each function that throws away what the renderer keeps (`world_test_parts_go`, called in `second_core.c`), and learns the level anew. Tried on the Vita: the menu, and a saved game
+loaded from the menu and from a level. Of three loads one ended the game with an error, `ReadFile failed` while it read a font. That was not seen in any log before, and its cause is not known.
+
 Not measured: a fight with many people (officers could not be added, the names of their classes were wrong), and what the corrected light costs by itself.
 The setting `bUseProjectors=False` is written to the section `Engine.Projectors`, but the class is called `Projector`, so it most likely has no effect.
 

@@ -21,6 +21,7 @@
 #include "shim.h"
 #include "second_core.h"
 #include "later.h"
+#include "world_test.h"
 void d3d8_show_game(void);                 /* d3d8.c */
 #include <malloc.h>
 #include <stdlib.h>
@@ -770,7 +771,7 @@ DIRECT(DIRECT_METHOD)
 #define FORGET_METHOD(name) \
     static void queue_##name(void) \
     { \
-        if (ON_MAIN_PROCESSOR) forget(); \
+        if (ON_MAIN_PROCESSOR) { forget(); if (!in_direct) world_test_parts_go(); } \
         if (in_direct || !ON_MAIN_PROCESSOR) { sub_##name(); return; } \
         if (!second_core_on) { join(); sub_##name(); return; } \
         direct(sub_##name, g_ecx, OPS + 1, WHY_METHOD); \
