@@ -13,6 +13,7 @@
 #include "objects.h"
 #include "far_ticks.h"
 #include "second_core.h"
+#include "world_test.h"
 #include <strings.h>
 
 /* In Core and Engine, at the addresses of config/modules.json. */
@@ -123,7 +124,7 @@ RAW_(engine_StaticLoadObject)
         w_narrow(file, ARGP(wchar16, 3), sizeof file);
         files_level(file);
     }
-    if (loads) { ++host_level_loads; far_ticks_forget(); release_old_levels(); }
+    if (loads) { ++host_level_loads; far_ticks_forget(); world_test_forget(); release_old_levels(); }
     void_resolve(load_object)();
     if (loads && g_eax) blocks_level_arrived();
 }

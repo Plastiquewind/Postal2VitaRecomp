@@ -1415,3 +1415,28 @@ sky and some chairs came through. Specks are not left out in such a frame, or th
 
 Such a frame still costs the time of the game's walk through the scene. With every eighth frame one of them, the corner view took 27.4 to 29.0 ms a frame (3 rounds) against 28.0 to 28.2 (2 rounds) without; that is the mean, the single frame was not timed.
 Many of these frames still learn nothing: the log names the objects now (`WORLD not learnt`), and those in the club lie in other rooms, behind walls. Each waits twice as long after a failure, up to 1,920 frames.
+
+### A change of level (runs 260 and 261, 1 January 2027)
+
+Everything that our renderer keeps belongs to one level: buffers, textures, objects, people, looks. Until now it went on with that after the level was gone. `world_test_forget` now runs before the old level is released
+(`level_change.c`): it waits until the thread that draws the world is done, lets go of everything, and the next level is collected like the first. This holds for an exit, a loaded save and the same level once more, since all take that way;
+loaded saves were not tried. Two limits were wrong for other levels:
+
+- The frame that shows the whole level was known by its more than 5,000 draws. `library1` has 4,841 and `parade` 2,923. It is now known by the renderer's own switch to that work (`SetPrecacheMode`).
+- There was room for 256 sets of lights, and `EastMall` has 387. There is room for 1,024 now.
+
+On the PC, seven changes in five runs (an exit, and `open`) between `suburbs-3`, `suburbs-1`, `Police`, `EastMall`, `library1` and `parade`: no fault, and `P2_PAIR` after each finds no pixel off by more than 16 in the last four, apart from these in the
+two outdoor ones: 1.3 % at the start of `suburbs-3`, the hills behind the fog, the same as without a change; 0.4 % in the clouds of `suburbs-1`, and there in one earlier picture 7.6 %, because the game's own had no sky yet.
+
+On the Vita each run made four changes with the renderer on, without a trap or fault. Standing at the start of each level, both ways in turns of 60 frames, run 261 (2 to 6 rounds, ours faster in all):
+
+| level | as now | ours |
+|---|---|---|
+| `suburbs-3` | 28.2 to 28.5 ms | 17.5 to 17.9 ms |
+| `suburbs-1` | 21.5 to 21.7 | 14.9 to 15.7 |
+| `Police` | 18.3 to 18.6 | 14.5 to 14.9 |
+| `suburbs-3` again, with nearer fog | 21.8 to 22.3 | 16.4 to 16.9 |
+| `EastMall` | 46.3 to 46.6 | 23.3 to 23.4 |
+
+**Open.** Hills behind the end of the fog stand as dark shapes before the sky, where the game leaves them out. In `suburbs-1` and `Police` 17 vertex shaders were missing on the Vita (`0 bytes` in the log of run 260), as the ready-made list was collected
+with the game's own drawing, and no compiler loads in this build. What needs one of them is not drawn. All were asked for while the whole level was shown, and nothing was missing in the views looked at; other views were not.

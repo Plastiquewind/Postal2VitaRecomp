@@ -24,10 +24,12 @@ void world_test_learnt(void);               /* and has done so */
  * picture was made with the camera of the update before; the game's own drawing would be ahead of it by one, and the next picture the same once more. */
 void world_test_mute(int on);
 int world_test_muted(const d3d_state *s);
+void world_test_forget(void);               /* before a level goes */
 int world_test_ready(void);                 /* the level was drawn once as a whole, and its pieces are there */
 #else
 #define world_test_draw(s, d) ((void)0)
 #define world_test_muted(s) 0
 #define world_test_present() ((void)0)
+#define world_test_forget() ((void)0)
 #endif
 #endif

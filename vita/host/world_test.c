@@ -24,18 +24,17 @@
 #define PIECES 14336u                       /* suburbs-3 has 5,765 before walls are cut, 6,781 after, 683 looks and 1,733 places */
 #define LOOKS 1280u
 #define PLACES 4096u
-#define LIT 256u                            /* different sets of lights that shine on objects */
+#define LIT 1024u                           /* different sets of lights that shine on objects */
 #define LAMPS 4u                            /* in a set, the brightest */
 #define HEAD offsetof(d3d_state, light)     /* a look is the state without the lights */
 #define FAR_AWAY 60000.0f                   /* a ball larger than this is no piece of a street */
 #define INDEX_ROOM (6u << 20)              /* bytes for the indices of walls and streets, which the engine sends anew for every draw */
 #define SKY_ROOM 20000.0f                   /* pieces nearer than this to the sky's middle are the sky */
 #define BLOCK 2400.0f                      /* walls with one material are cut into blocks of 30 m */
-#define NEEDED_MOST 5000u                   /* draws in a frame that shows the whole level */
 
 typedef struct {
     d3d_buffer *stream[D3D_STREAMS], *indices;
-    uint32_t primitive, count, first, low, used, base, look, place, run, mark, pass, section, solid;      /* solid: the first pass over these triangles lets nothing through */
+    uint32_t primitive, count, first, low, used, base, look, place, run, mark, pass, section, solid, copied;      /* solid: the first pass over these triangles lets nothing through; copied: the indices are a buffer of their own */
 } piece;
 static struct {
     piece piece[PIECES];
@@ -53,6 +52,8 @@ static uint32_t own_used;
 static float last_view[16];
 static uint32_t lits;
 static uint32_t fog_color;                  /* of the level when the pieces were collected */
+static int unseen_left_out, precached;      /* precached: this frame shows the whole level */
+static float sky_of[3];                     /* the sky's middle that the list of its pieces is for */
 
 /* The camera's own zone has the fog, and names the zone whose room is the sky; that one is seen from its own place, turned like the camera. */
 static void leave_out_unseen(uint32_t model);
@@ -69,13 +70,12 @@ static world_fog fog_of(uint32_t zone)
 }
 static void world_camera_of(world_camera *c, uint32_t scene)
 {
-    static uint32_t region, sky_zone, location, pawn, checked;
+    static uint32_t region, sky_zone, location, pawn;
     if (!region) {
         region = object_variable("Actor", "Region"); location = object_variable("Actor", "Location"); pawn = object_variable("Controller", "Pawn");
         sky_zone = object_variable("ZoneInfo", "SkyZone");
     }
-    if (ready && !checked) { checked = 1;
-        leave_out_unseen(MEM32(scene + 0x1BC)); }
+    if (ready && !unseen_left_out) { unseen_left_out = 1; leave_out_unseen(MEM32(scene + 0x1BC)); }
     memcpy(c->view, GPTR(scene + 0x10), 64);
     memcpy(c->projection, GPTR(scene + 0x90), 64);
     const uint32_t player = MEM32(MEM32(scene + 4) + 0x30), who = player && MEM32(player + pawn) ? MEM32(player + pawn) : player, zone = who ? MEM32(who + region) : 0;
@@ -119,6 +119,7 @@ static uint32_t mix(uint32_t h, const void *data, uint32_t words)
 static struct { d3d_texture stand_in; uint32_t engine, renderer_texture, wanted; d3d_texture *real; } texture[TEXTURES];
 static uint32_t textures, renderer, textures_wanted, textures_got;
 static int collecting_materials;
+extern int d3d8_unfinished;                 /* d3d8.c: the picture that puts everything on the card is not shown */
 void __real_sub_98B84B40(void);             /* SetPrecacheMode(0: only vertices, 1: all) */
 void __wrap_sub_98B84B40(void);
 void __real_sub_98B88A40(void);             /* the renderer's texture.(the engine's): loads it */
@@ -127,7 +128,8 @@ void __wrap_sub_98B84B40(void)
 {
     renderer = g_ecx;
     collecting_materials = !ready && !ARG(0);
-    if (collecting_materials) ARG(0) = 1;
+    if (collecting_materials) { ARG(0) = 1; precached = 1; }
+    d3d8_unfinished = 1;
     __real_sub_98B84B40();
 }
 void __wrap_sub_98B88A40(void)
@@ -230,10 +232,10 @@ static uint32_t by_camera(const d3d_state *l, int stage)
     const uint32_t kind = l->stage[stage][TS_TEXCOORD] >> 16;
     return l->stage[stage][TS_TRANSFORM] && kind >= 1 && kind <= 3 ? kind : 0;
 }
+static struct { uint32_t kind; float m[16]; } laid[256];
+static uint32_t laid_count;
 static void without_camera(d3d_state *l, const float *view)
 {
-    static struct { uint32_t kind; float m[16]; } laid[256];
-    static uint32_t count;
     for (int i = 0; i < D3D_STAGES; ++i) {
         const uint32_t kind = by_camera(l, i), flags = l->stage[i][TS_TRANSFORM];
         float m[16];
@@ -245,13 +247,13 @@ static void without_camera(d3d_state *l, const float *view)
             for (int q = 0; q < (kind == 2 ? 4 : 3); ++q) m[4 * row + c] += (q == 3 ? row == 3 : view[4 * row + q]) * l->texture_matrix[i][4 * q + c];
         }
         /* From another direction the same comes out a little different. */
-        for (; k < count; ++k) {
+        for (; k < laid_count; ++k) {
             int same = laid[k].kind == kind;
             for (int e = 0; e < 16 && same; ++e) same = fabsf(laid[k].m[e] - m[e]) <= (e < 12 ? (kind == 2 ? 1e-6f : 1e-4f) : 4e-3f);
             if (same) break;
         }
-        if (k == count && count < 256) { laid[k].kind = kind; memcpy(laid[k].m, m, 64); ++count; }
-        memcpy(l->texture_matrix[i], k < count ? laid[k].m : m, 64);
+        if (k == laid_count && laid_count < 256) { laid[k].kind = kind; memcpy(laid[k].m, m, 64); ++laid_count; }
+        memcpy(l->texture_matrix[i], k < laid_count ? laid[k].m : m, 64);
     }
 }
 static void with_camera(d3d_state *l, const float *view)
@@ -491,6 +493,7 @@ static void leave_out_unseen(uint32_t model)
     static uint8_t asked[PIECES], hit[PIECES];
     const uint32_t nodes = MEM32(model + 0x58), count = MEM32(model + 0x5C), surfaces = MEM32(model + 0x98);
     uint32_t n = 0, gone = 0;
+    memset(asked, 0, sizeof asked); memset(hit, 0, sizeof hit);
     for (uint32_t i = 0; i < count && n < 8192; ++i) {
         const uint32_t node = nodes + i * 0x90;
         if (!(MEM32(surfaces + (MEM32(node + 0x34) << 6) + 4) & NEVER_DRAWN) || !MEM8(node + 0x6E)) continue;
@@ -696,6 +699,7 @@ static void things_find_models(void)
     const uint32_t list = MEM32(level_noted + 0x2C), count = MEM32(level_noted + 0x30);
     static uint8_t owned[PLACES];
     uint32_t fixed = 0;
+    memset(owned, 0, sizeof owned);
     for (uint32_t i = 2; i < count; ++i) {
         static float matrix[16];
         const uint32_t a = MEM32(list + 4 * i);
@@ -747,20 +751,20 @@ static void learn_draw(const d3d_state *s, const d3d_draw *d)
         memcpy(all->look[k], look, HEAD); all->look_hash[looks++] = lh;
     }
     d3d_buffer *indices = s->indices;
-    uint32_t first = d->first;
+    uint32_t first = d->first, copied = 0;
     if (indices->o.usage & 0x200 || indices->o.pool == 2) {         /* they are written anew all the time: a copy */
         if (d->primitive != 4 || d->index_size != 2 || !(indices = calloc(1, sizeof *indices))) return;
         *indices = (d3d_buffer){.o = {.kind = 7, .format = F_INDEX16, .usage = 8, .pool = 1}, .length = 6 * d->count};
         if (!gpu_buffer_new(indices)) { free(indices); return; }
         memcpy(indices->data, (const uint8_t *)d->index + 2 * first, 6 * d->count);
-        first = 0;
+        first = 0; copied = 1;
     }
     learnt[n].corners = s->stream[0].buffer;
     piece *p = &all->piece[pieces];
     memset(p, 0, sizeof *p);
     for (int i = 0; i < D3D_STREAMS; ++i) p->stream[i] = s->stream[i].buffer;
     p->indices = indices; p->primitive = d->primitive; p->count = d->count; p->first = first; p->low = d->low; p->used = d->used; p->base = s->base_vertex;
-    p->look = k; p->pass = learnt[n].count; p->section = pieces;
+    p->look = k; p->pass = learnt[n].count; p->section = pieces; p->copied = copied;
     measure_ball(pieces, s, d);
     float far = 0;
     for (int x = 0; x < 3; ++x) far += (all->ball[x][pieces] - s->world[12 + x]) * (all->ball[x][pieces] - s->world[12 + x]);
@@ -1094,15 +1098,15 @@ static void person_show(uint32_t a, uint32_t scene, const world_camera *c, int d
         else if (shown_things < SHOWN) thing_show(&thing[t]);
     }
 }
+static uint32_t folk_next, folk_before, thing_next, thing_before;       /* how far the list of the level's actors was looked through */
 static void people_copy(uint32_t level, const world_camera *c, uint32_t scene, const float *eye)
 {
-    static uint32_t next, count_before;
     const uint64_t began = host_ticks_us();
     const uint32_t list = MEM32(level + 0x2C), count = MEM32(level + 0x30), objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
     const float end = (c->fog.end > 0 ? c->fog.end : 65536) + 150;
-    for (uint32_t i = count_before && count_before < count ? count_before : count_before ? count : 2; i < count; ++i) folk_new(MEM32(list + 4 * i));
-    count_before = count;
-    for (uint32_t i = 0; i < 64; ++i) { if (++next >= count) next = 2; if (next < count) folk_new(MEM32(list + 4 * next)); }
+    for (uint32_t i = folk_before && folk_before < count ? folk_before : folk_before ? count : 2; i < count; ++i) folk_new(MEM32(list + 4 * i));
+    folk_before = count;
+    for (uint32_t i = 0; i < 64; ++i) { if (++folk_next >= count) folk_next = 2; if (folk_next < count) folk_new(MEM32(list + 4 * folk_next)); }
     seens = bones_used = body_learning = 0;
     read_asked();
     for (uint32_t i = 0; i < folks; ++i) {
@@ -1239,7 +1243,7 @@ static void moves_match(void)
 /* What the second core will draw of them. */
 static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
 {
-    static uint32_t next, count_before, frames, looked, without, copied;
+    static uint32_t frames, looked, without, copied;
     static uint64_t time;
     const uint64_t began = host_ticks_us();
     const uint32_t list = MEM32(level + 0x2C), count = MEM32(level + 0x30), objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
@@ -1247,9 +1251,9 @@ static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
     float eye[3];
     for (int k = 0; k < 3; ++k) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
     /* new ones come at the end of the list; a part of the rest is looked through in each frame, for those that got a mesh later */
-    for (uint32_t i = count_before < count ? count_before : count; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); glow_new(MEM32(list + 4 * i)); }
-    count_before = count;
-    for (uint32_t i = 0; i < 64; ++i) { if (++next >= count) next = 2; if (next < count) { thing_new(MEM32(list + 4 * next), 0); puff_new(MEM32(list + 4 * next)); glow_new(MEM32(list + 4 * next)); } }
+    for (uint32_t i = thing_before < count ? thing_before : count; i < count; ++i) { thing_new(MEM32(list + 4 * i), 0); puff_new(MEM32(list + 4 * i)); glow_new(MEM32(list + 4 * i)); }
+    thing_before = count;
+    for (uint32_t i = 0; i < 64; ++i) { if (++thing_next >= count) thing_next = 2; if (thing_next < count) { thing_new(MEM32(list + 4 * thing_next), 0); puff_new(MEM32(list + 4 * thing_next)); glow_new(MEM32(list + 4 * thing_next)); } }
     shown_things = 0; learning = 0; ++frame_number;
     for (uint32_t i = 0; i < things; ++i) {
         thing_kept *t = &thing[i];
@@ -1439,9 +1443,12 @@ void world_test_scene(world_camera *c, uint32_t scene)
     g_eax = eax; g_ecx = ecx; g_edx = edx;
 }
 
+#ifdef __vita__
+static void drawing_ends(void);
+#endif
 static void frame_over(void)
 {
-    if (!ready && all && draws > NEEDED_MOST) {
+    if (!ready && all && precached && pieces) {
         uint32_t triangles = 0;
         drop_repeated();
         cut_walls();
@@ -1461,7 +1468,6 @@ static void frame_over(void)
             for (uint32_t k = 0; k < pieces; ++k) n += all->piece[k].look == i;
             if (n > most) { most = n; fog_color = l->render[RS_FOGCOLOR]; }
         }
-        textures_taken_back();
         host_log("WORLD %u textures\n", (unsigned)textures);
         host_log("WORLD %u pieces with %u triangles, %u looks, %u places from %u draws in %u ms; %u KB and %u KB of indices\n", (unsigned)pieces, (unsigned)triangles, (unsigned)looks,
                  (unsigned)places, (unsigned)draws, (unsigned)(collecting / 1000), (unsigned)(sizeof *all >> 10), (unsigned)(own_used >> 10));
@@ -1470,8 +1476,39 @@ static void frame_over(void)
         memset(all->table, 0, sizeof all->table);
         pieces = looks = places = own_used = lits = 0;
     }
+    if (precached) textures_taken_back();
+    precached = 0;
     if (!ready) { things = things_noted = folks = puffs = lamp_glows = 0; memset(known, 0, sizeof known); }
     draws = 0;
+}
+
+/* The level is about to go, and its buffers, textures and objects with it: nothing of them may be used again. The next level is collected like the first. For the game's
+ * thread, when the renderer's has nothing left to do. */
+void world_test_forget(void)
+{
+#ifdef __vita__
+    drawing_ends();
+#endif
+    if (ready) host_log("WORLD the level goes: %u pieces, %u looks, %u objects, %u models, %u bodies, %u shapes, %u textures\n", (unsigned)pieces, (unsigned)looks, (unsigned)things, (unsigned)models, (unsigned)bodies, (unsigned)shapes, (unsigned)textures);
+    textures_taken_back();
+    for (uint32_t i = fixed_pieces; all && i < pieces; ++i) if (all->piece[i].copied) { gpu_buffer_free(all->piece[i].indices); free(all->piece[i].indices); }
+    for (uint32_t i = 0; i < shapes; ++i) gpu_buffer_free(&shape[i].indices);
+    memset(shape, 0, sizeof shape);
+    if (all) memset(all, 0, sizeof *all);
+    pieces = looks = fixed_pieces = places = lits = own_used = draws = ready = laid_count = split = 0;
+    unseen_left_out = collecting_materials = precached = 0;
+    collecting = 0; fog_color = 0;
+    memset(left_out, 0, sizeof left_out); memset(last_view, 0, sizeof last_view); memset(sky_of, 0xFF, sizeof sky_of);
+    /* The stand-ins themselves stay: Direct3D's state may still hold one, and lets go of it later. */
+    for (uint32_t i = 0; i < textures; ++i) { texture[i].engine = texture[i].renderer_texture = texture[i].wanted = 0; texture[i].real = NULL; }
+    textures = textures_wanted = textures_got = 0;
+    things = models = model_pieces = shown_things = things_noted = level_noted = learning = puffs = lamp_glows = 0;
+    memset(known, 0, sizeof known);
+    folks = bodies = seens = bones_used = shapes = body_learning = 0;
+    memset(asks, 0, sizeof asks); memset(ask_drawn, 0, sizeof ask_drawn); memset(behind, 0, sizeof behind);
+    folk_next = folk_before = thing_next = thing_before = 0;
+    moves_found = moves_known = looks_asked = 0;
+    memset(moves, 0, sizeof moves); memset(look_move, 0, sizeof look_move); memset(look_stage, 0, sizeof look_stage);
 }
 
 static struct { uint32_t frames, draws, triangles, looks, sky; uint64_t picking, drawing, most; } sums;
@@ -1638,7 +1675,6 @@ void world_test_draw_all(const world_camera *c)
     if (c->sky) {
         static uint16_t sky[1024];
         static uint32_t skies;
-        static float sky_of[3];
         if (memcmp(sky_of, c->sky_at, sizeof sky_of)) {
             memcpy(sky_of, c->sky_at, sizeof sky_of);
             skies = 0;
@@ -1703,6 +1739,12 @@ void world_test_go(const world_camera *c)
     at = *c;
     busy = inside = 1;
     sceKernelSignalSema(go, 1);
+}
+/* Waits for the thread, and the picture it drew on belongs to the game again. */
+static void drawing_ends(void)
+{
+    if (busy) sceKernelWaitSema(over, 1, NULL);
+    busy = inside = 0;
 }
 int world_test_inside(void) { return inside; }
 const world_camera *world_test_camera(void) { return &at; }
