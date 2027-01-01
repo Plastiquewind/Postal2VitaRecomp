@@ -384,6 +384,11 @@ them in the same order. Unlock waits for the ring to run empty, so the renderer 
 - **Answers** of four methods are worked out ahead. The second thread compares: a "wrong answers" count in the log other than 0 is a fault here.
 - Anything else waits for the ring and runs in the game's thread. In steady play that is about one call a frame. The log has a line every
   300 frames.
+- **Contents larger than announced** (1 January 2027). Each record has as much room as the object says its contents need. One kind of object, the triangles of a volume (`98462D00`), can write more than it says: in `Estates` 360 bytes instead of
+  288, over the head of the next record. That does nothing while the renderer keeps up, but with the ring full the next record is one that it has not read yet. It then did old calls again ("SavedStateIndex+1 < MAX_STATESTACKDEPTH") or stood
+  still for good. Our own renderer fills the ring when a level starts, and there 5 of 10 starts of `Estates` failed on the PC; with the usual renderer 5 of 5 went well, but nothing in it rules the fault out. `volume_triangles` now writes as many
+  triangles as were announced, which are also all that are drawn. Afterwards 6 of 6 starts went well. A temporary guard that compared the 1,024 bytes behind every record found no other writer in the first 20 frames of 92 levels. Against the
+  original the new method was compared for only the 2 calls that `Estates` makes; five other levels make none.
 - The game's 8 MB at 99200000 must be claimed before the thread starts, or the thread's stack may land there (the first try of run 35).
 
 Checked on the PC with the game paused, so that both ways draw the same moment (steps `core 1` and `core 2` of `vita/tests/scenario.c`): every draw's

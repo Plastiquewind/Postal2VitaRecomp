@@ -23,6 +23,7 @@
 #include "later.h"
 void d3d8_show_game(void);                 /* d3d8.c */
 #include <malloc.h>
+#include <stdlib.h>
 #ifdef __vita__
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/threadmgr.h>
@@ -968,8 +969,46 @@ static void queue_present(void)
     answer(0, 1);
 }
 
+/* The triangles of a volume, three corners of 12 bytes each, as 98462D00 writes them. A volume can have more than it says (Estates: 10 and 8). The original
+ * writes them all, and the renderer makes room for, and draws, only as many as it says. In the ring the others fell on the start of the next record, which
+ * the renderer had not read yet when the ring was full. */
+#define VOLUME_CONTENTS 0x98221ACDu         /* as the table of methods has it */
+void sub_98462D00(void);
+static void volume_triangles(void)
+{
+    const uint32_t volume = MEM32(g_ecx + 0xC), sides = MEM32(volume + 8), side = MEM32(volume + 0x18), said = MEM32(volume + 0xC);
+    uint32_t left = said;
+    uint8_t *to = ARGP(uint8_t, 0);
+#ifdef P2_SCENE_CHECK_BUILD
+    static uint32_t checked, wrong, over;
+    uint8_t *const mine = to;
+#endif
+    for (uint32_t i = 0; (int32_t)i < (int32_t)sides && left; ++i) {
+        const uint32_t polygon = MEM32(side + 4 * i), count = MEM32(polygon + 8);
+        const uint8_t *const corner = (const uint8_t *)GPTR(MEM32(polygon + 4));
+        for (uint32_t k = 2; (int32_t)k < (int32_t)count && left; ++k, --left, to += 36) {
+            memcpy(to, corner, 12);
+            memcpy(to + 12, corner + 12 * (k - 1), 24);
+        }
+    }
+#ifdef P2_SCENE_CHECK_BUILD
+    uint8_t *const original = calloc(1, 65536);
+    const uint32_t esp = g_esp, to_there = ARG(0);
+    ARG(0) = ADDRESS(original);
+    sub_98462D00();
+    g_esp = esp;
+    ARG(0) = to_there;
+    wrong += memcmp(mine, original, 36 * (said - left)) != 0;
+    for (uint32_t i = 0; i < 36; ++i) if (original[36 * said + i]) { ++over; break; }
+    if (++checked % 200 == 0 || checked < 3) host_log("CHECK volumes: %u done, %u wrong, %u with more than they say\n", (unsigned)checked, (unsigned)wrong, (unsigned)over);
+    free(original);
+#endif
+    g_esp += 8;
+}
+
 void second_core_install(void)
 {
+    host_replace(VOLUME_CONTENTS, volume_triangles);
     if (guest_command_line && strstr(guest_command_line, "-onecore")) return;
     if (!start_thread()) { host_log("second core: could not start\n"); return; }
     static const char *const vertex_methods[8] = {"stand_in_id", "stand_in_revision", "stand_in_stride", "stand_in_size", "stand_in_flag_0",
