@@ -7,6 +7,7 @@
  * Shaders are written by shaders.c, compiled on the console by Sony's compiler (ur0:data/libshacccg.suprx, which the owner
  * installs). The app brings along those the game is known to need (shaders.bin, tools/ready_shaders.py); any other is compiled
  * the first time it is needed and kept in ux0:data/postal2/shaders. */
+#include "world_test.h"
 #include "shim.h"
 #include "sampler.h"
 #include "second_core.h"
@@ -1149,6 +1150,7 @@ static int dissolves(const d3d_state *s)
 {
     const uint32_t *r = s->render, table = r[RS_FOGTABLE] & 3;
     float start, end;
+    if (world_draws()) return 0;            /* it draws far enough */
     if (!r[RS_FOG] || table == 1 || table == 2 || gpu_no_fade || !now.plain || !r[RS_ZENABLE] || (!s->world[12] && !s->world[13] && !s->world[14])) return 0;
     if (r[RS_ALPHABLEND] && !(r[RS_SRCBLEND] == 5 && r[RS_DESTBLEND] == 6) && !(r[RS_SRCBLEND] == 2 && r[RS_DESTBLEND] == 1)) return 0;
     memcpy(&start, &r[RS_FOGSTART], 4); memcpy(&end, &r[RS_FOGEND], 4);

@@ -336,6 +336,8 @@ static uint16_t lit_as(const d3d_state *s)
     return (uint16_t)(i + 1);
 }
 
+/* At the start of the program: once suburbs-3 is loaded there is no room left for it (run 267). */
+void world_test_install(void) { if (!all) all = memory(sizeof *all); }
 void world_test_draw(const d3d_state *s, const d3d_draw *d)
 {
     ++draws;

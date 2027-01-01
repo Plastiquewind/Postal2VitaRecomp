@@ -1447,3 +1447,27 @@ three places of `suburbs-3` (1.34 % at its start before), 0.04 % in `Estates` (a
 nobody goes: 257 keys more in 92 levels. The Vita compiled the new ones in 40 minutes, and the package has 9,276 shaders now (17.9 MB, was 12.3). `fetch` keeps those of earlier lists, since which mixes of lights are the common ones changes with each
 collection. In run 263 (`suburbs-3`, `suburbs-1`, `Estates`, `Police`, `EastMall`) nothing was missing; one pixel shader of `EastMall`, `f_9DFA7E90`, came from the card and is not in the package yet. That run had no trap or fault, and standing at the
 start of each level took 17.2 to 17.5 ms (the game's way 28.1 to 28.6), 14.8 to 15.4 (21.7 to 21.8), 14.7 to 15.8 (19.1 to 20.0), 15.1 to 15.8 (19.5 to 19.8) and 15.7 to 17.4 (38.8 to 39.6).
+
+### Fog at 60 m with our renderer (runs 265 to 269, 1 January 2027)
+
+While our renderer draws, the fog ends at 60 m and stays there, under a roof too, and nothing dissolves (`world_draws` in `phases.c`, used by `fog_slides.c` and `gxm.c`). The game's own drawing keeps the sliding fog of 20 to 40 m and
+the dissolving: it needs them. At 20 m the roof of the mall, which is made of meshes, dissolved and the sky shone through; at 40 m and more it is whole.
+
+Our renderer, standing, 119 frames each, ms a frame (`do fogat`, `do gauge 120`; the distances were gone through once out and, for the two starts, back again):
+
+| Place | 20 m | 40 m | 60 m | 80 m |
+|---|---|---|---|---|
+| start of `suburbs-3` (run 268) | 17.3 | 17.4 | 18.2, 18.3 | 19.0 |
+| street of `suburbs-3` (run 268) | 21.2 | 22.8 | 21.7 | 21.3 |
+| start of `EastMall` (run 267) | 18.2, 16.7 | 20.3, 17.8 | 25.9, 25.1 | 31.9 |
+
+The chip worked 10 to 18 ms. The same places of `suburbs-3` with the game's own drawing: 24 to 37 ms at the start and 28 to 44 in the street, from 20 to 60 m (run 267).
+
+A pistol fight in the street, 199 frames a round, 60 and 20 m in turns (run 269): 32.0, 39.2 and 27.9 ms at 60 m, 28.6, 30.2 and 25.2 at 20 m. Over 33.4 ms were 51, 167 and 15 frames at 60 m, 26, 40 and 9 at 20 m.
+So a fight is about 5 ms slower at 60 m, and not always at 30 frames a second.
+
+**Memory.** The record of the level (6.3 MB) was asked for when the level was drawn for the first time. At a cold start of `suburbs-3` there was no room left for it, and our renderer stayed off without more than a line in the log (runs 265
+and 267). It is now taken when the program starts. So the pictures of run 265 at the start of `suburbs-3` compare the game with itself and say nothing; those of its other levels, and of the street of `suburbs-3` after a change of level, are good.
+
+Compared pictures of run 265 (ours against the game's, pixels off by more than 16, fog at 20 m): `suburbs-1` 0.41 %, `Estates` 0.51, `Police` 0.08, `EastMall` 0.16, mostly clouds and the beating heart.
+Not compared at 60 m: our picture with the game's. Not measured: other levels at 60 m, crowds. Open: whether the zones that got a fog (`fog_slides.c`) still need it, and the marks of bullets with our renderer.

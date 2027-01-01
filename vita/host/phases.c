@@ -207,6 +207,9 @@ static int hud_tree_next;
 static int on_next;
 static int trial;                           /* new and old ways take turns: trial_frame */
 static int no_scene, scene_done;
+#ifdef __vita__
+static int gauge_left, gauge_all;            /* "do gauge 120": the next 120 frames, and the chip's part in them */
+#endif
 #ifdef WORLD_TEST
 static int world_on, learns_loud;            /* loud: the game's drawing for learning is seen, as before ("do loud 1") */
 #endif
@@ -246,6 +249,9 @@ void phases_command(const char *command)
         return;
     }
     if (!strncmp(command, "burst ", 6)) { extern int gpu_burst; gpu_burst = 1; return; }      /* gxm.c */
+    if (!strncmp(command, "gauge ", 6)) { extern void gpu_watch(int on); gpu_watch(1); gauge_left = gauge_all = atoi(command + 6); return; }
+    if (!strncmp(command, "fogat ", 6)) { extern int fog_fixed; fog_fixed = atoi(command + 6); host_log("COMMAND %s\n", command); return; }      /* fog_slides.c */
+    if (!strncmp(command, "clearrooms ", 11)) { extern int fog_rooms_clear; fog_rooms_clear = command[11] == '1'; host_log("COMMAND %s\n", command); return; }
     if (!strncmp(command, "keep ", 5)) {     /* one way of a trial for good: "keep tail 1" is as before */
         const int on = command[strlen(command) - 1] == '1';
         if (strstr(command, "fade")) gpu_no_fade = on;
@@ -753,12 +759,34 @@ static void trial_frame(void)
     number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted);
 }
 
+#ifdef __vita__
+static void gauge_frame(void)
+{
+    extern void gpu_watched(uint32_t *chip, uint32_t *waited, uint32_t *size);
+    static uint64_t began, last;
+    static uint32_t chip, waited, late, worst, smallest;
+    uint32_t c, w, size;
+    if (!gauge_left) return;
+    const uint64_t now = host_ticks_us();
+    gpu_watched(&c, &w, &size);
+    if (gauge_left == gauge_all) { began = now; chip = c; waited = w; late = worst = 0; smallest = size; }
+    else { const uint32_t us = (uint32_t)(now - last); late += us > 33400; if (us > worst) worst = us; if (size < smallest) smallest = size; }
+    last = now;
+    if (--gauge_left) return;
+    const uint32_t n = (uint32_t)gauge_all - 1;
+    host_log("GAUGE %u frames: %u us each, %u of them over 33.4 ms, longest %u; the chip worked %u us a frame, the game waited %u for it; picture %u/8 at least\n", (unsigned)n, (unsigned)((now - began) / n), (unsigned)late,
+             (unsigned)worst, (unsigned)((c - chip) / n), (unsigned)((w - waited) / n), (unsigned)smallest);
+}
+#endif
 /* Between two frames: called at the start of drawing. */
 static void new_frame(void)
 {
     if (!since) clear();
     if (hud_tree != hud_tree_next) { hud_tree = hud_tree_next; shots = shot_us = 0; shot_nodes = worst_nodes = 0; shot_at = -1; }
     trial_frame();
+#ifdef __vita__
+    gauge_frame();
+#endif
     forget_scripts();
     frame_done();
     phases_fight();
@@ -842,6 +870,7 @@ static void note_shown(uint32_t actor)
 }
 #ifdef WORLD_TEST
 #include "world_test.h"
+int world_draws(void) { return world_on && world_test_ready(); }
 /* What the second core needs of the game's things: the camera, what moves, and the bones of people. */
 static world_camera camera;
 static void copy_for_world(uint32_t scene)
@@ -968,6 +997,9 @@ OWN(DEFINE_OWN)
 
 void phases_install(void)
 {
+#ifdef WORLD_TEST
+    world_test_install();
+#endif
     for (int i = 0; i < PARTS; ++i) often[i] = !strncmp(names[i], "own:", 4) || !strncmp(names[i], "scene: ", 7);
     often[PART_scene_objects] = 0;
 }

@@ -8,6 +8,8 @@ void world_test_scene(world_camera *c, uint32_t scene);    /* from a FLevelScene
 extern uint32_t d3d8_frames;
 void world_test_draw(const d3d_state *s, const d3d_draw *d);
 void world_test_present(void);
+void world_test_install(void);
+int world_draws(void);                      /* phases.c: our renderer is chosen, and has the level */
 void world_test_draw_all(const world_camera *c);
 /* The game shows a picture when the next Draw begins. With a world from here in it the order is another: the world, drawn while the game updates; what the game
  * draws over it in the next Draw; and the picture is shown when that is over. */
@@ -28,6 +30,7 @@ void world_test_forget(void);               /* before a level goes */
 int world_test_ready(void);                 /* the level was drawn once as a whole, and its pieces are there */
 #else
 #define world_test_draw(s, d) ((void)0)
+#define world_draws() 0
 #define world_test_muted(s) 0
 #define world_test_present() ((void)0)
 #define world_test_forget() ((void)0)

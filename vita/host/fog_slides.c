@@ -14,10 +14,12 @@
 #include "host.h"
 #include "objects.h"
 #include "far_ticks.h"
+#include "world_test.h"
 #include <math.h>
 
 #define NEAREST 1600.0f                     /* 20 m; 80 to a metre */
 #define FARTHEST 3200.0f
+#define OURS 4800.0f                        /* 60 m, and there it stays, while our own renderer draws (world_test.c): in suburbs-3 that costs it 1 ms more than 20 m (run 268) */
 #define START .15f
 #define START_INSIDE .5f
 #define START_SPEED .5f                     /* a second */
@@ -41,6 +43,11 @@ int fog_slides;                             /* pictures of two runs on the PC mu
 #endif
 
 static uint32_t zone[ZONES], zones;
+#ifdef PHASES
+int fog_fixed;                              /* a test, "do fogat 4800": the end of the fog stays there, under a roof too; 0: it slides */
+int fog_rooms_clear;                        /* a test: the zones that had no fog have none again */
+static uint32_t opened_zone[ZONES], opened_zones;
+#endif
 static struct { uint32_t game, general, start, end, has, on, global, takes, color; } at;
 
 static int find_places(void)
@@ -102,7 +109,11 @@ void fog_slide(uint32_t level, const float *place)              /* before each u
     if (!rules) return;
     const int ours = MEM32(rules + at.general) == (uint32_t)NEAREST;
     if (loads != host_level_loads || in_level != level) {
-        loads = host_level_loads; in_level = level; zones = 0; mean = LATE; end = NEAREST; start = START; told = 0;
+        loads = host_level_loads; in_level = level; zones = 0;
+#ifdef PHASES
+        opened_zones = 0;
+#endif
+        mean = LATE; end = NEAREST; start = START; told = 0;
         uint32_t opened = 0;
         for (uint32_t i = 0; i < count && zones < ZONES; ++i) {
             const uint32_t a = MEM32(list + 4 * i);
@@ -113,6 +124,9 @@ void fog_slide(uint32_t level, const float *place)              /* before each u
                 MEM32(a + at.color) = MEM32(settings + at.color);
                 MEMF(a + at.end) = NEAREST; MEMF(a + at.start) = NEAREST * START;
                 ++opened;
+#ifdef PHASES
+                opened_zone[opened_zones++] = a;
+#endif
             }
             zone[zones++] = a;     /* placed by the level, they stay as long as it does */
         }
@@ -122,6 +136,23 @@ void fog_slide(uint32_t level, const float *place)              /* before each u
     if (us > 200000) return;                /* loading, or the game was away */
     mean += (us - mean) * .05f;
     if (!ours) return;
+#ifdef PHASES
+    static float fixed_before;
+    const float keep = fog_fixed ? (float)fog_fixed : world_draws() ? OURS : 0;
+    for (uint32_t i = 0; i < opened_zones; ++i)
+        if (fog_rooms_clear) MEM32(opened_zone[i] + at.has) &= ~at.on;
+        else MEM32(opened_zone[i] + at.has) |= at.on;
+    if (keep > 0 || fixed_before > 0) {
+        const float is = keep > 0 ? keep : NEAREST, was = fixed_before;
+        for (uint32_t i = 0; i < zones; ++i) {          /* not the rifle's fog, which fits neither */
+            const float e = MEMF(zone[i] + at.end), f = MEMF(zone[i] + at.start);
+            const int general = (e >= NEAREST - 1 && e <= FARTHEST + 1 && f >= e * START - 2 && f <= e * START_INSIDE + 2) || (was > 0 && fabsf(e - was) < 1) || (fabsf(e - OURS) < 1 && fabsf(f - OURS * START) < 1);      /* the last: a game saved like this */
+            if (general) { MEMF(zone[i] + at.end) = is; MEMF(zone[i] + at.start) = is * START; }
+        }
+        fixed_before = keep; end = NEAREST; start = START;
+        return;
+    }
+#endif
     roof = place ? under_roof(level, place, frame++) : 0;
     if (mean < QUICK && roof < INDOORS) end += OUT_SPEED * us * 1e-6f;
     else if (mean > LATE) end -= BACK_SPEED * us * 1e-6f;
