@@ -445,6 +445,11 @@ METHOD_(dev_Clear, 7)
     float z;
     uint32_t bits = ARG(5);
     memcpy(&z, &bits, 4);
+#if defined WORLD_TEST && defined __vita__
+    /* The game empties depth and stencil when it begins a picture. Ours has its world in it by then, and smoke and marks have to stay behind its walls. The
+     * weapon is drawn after them, and empties the depth without the stencil. */
+    if (world_test_inside() && state.target == back_buffer && (ARG(3) & 7) == 6) return 0;
+#endif
     if (!world_test_muted(&state)) gpu_clear(&state, ARG(1), ARGP(int32_t, 2), ARG(3), ARG(4), z, ARG(6));
     return 0;
 }

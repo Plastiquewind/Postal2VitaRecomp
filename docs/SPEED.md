@@ -1508,7 +1508,22 @@ picture and ours, and seemed to be missing; `P2_KEEP_MARKS=1` keeps them for thi
 went well, and no marks of the old level were left; there were no shots after it.
 
 Not shown by a picture yet: splashes of blood on a wall (one run had a splash in the game's picture only, most likely because it ran out before ours was drawn), and a mark that can be recognized on an object. Projectors on people are counted, not drawn.
-Not measured on the console: what the marks cost there. The log line `WORLD marks` tells it.
+
+**On the Vita** (three runs on 1 January 2027, no crash, two changes of level in one of them) the holes show too. Drawing the marks takes 0.24 to 1.1 ms a frame of the game's thread, by the log line `WORLD marks`. Both renderers in turns, 60 frames
+each, while shooting; the way of the game has its nearer fog, so the two do not show the same:
+
+| Place | Ours | The game's |
+| --- | --- | --- |
+| `suburbs-3`, brick wall, no shots | 26.1 to 26.5 ms | 45.5 to 47.7 ms |
+| `suburbs-3`, brick wall, shooting, people shoot back | 30.3 to 38.9 ms | 55.4 to 65.1 ms |
+| `Police` | 25.7 to 26.6 ms | 24.6 to 27.6 ms |
+| `EastMall`, one reading | 30.6 ms | 56.5 ms |
+
+**Smoke, fire and marks showed through walls on the Vita.** Five fires burn behind the brick wall with the telephones in `suburbs-3`, 21 to 26 m from the eye, and ours showed them on the telephones. The game empties the depth when it begins a
+picture (`Clear` with depth and stencil), and by then our world is in it. Now this one is left out (`dev_Clear` in `d3d8.c`). The weapon empties the depth alone, and still does. In the pictures after the change the fires are gone, and the weapon is whole.
+The PC test draws our world after the game's scene, so it cannot show such a fault. With the player standing still, 1 to 48 of 130560 pixels differed in one frame only, in 24 frames in a row: no flicker.
+
+Not measured: a fight with many people (officers could not be added, the names of their classes were wrong), and what the corrected light costs by itself.
 The setting `bUseProjectors=False` is written to the section `Engine.Projectors`, but the class is called `Projector`, so it most likely has no effect.
 
 Not measured on the console: what the corrected light costs. The log line `WORLD lamps on people` counts the questions about walls.
