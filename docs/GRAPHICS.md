@@ -95,7 +95,8 @@ confirms it: the compiler loads and made 20 missing shaders in the first minutes
 All Vitas have the same graphics chip, so what one compiles runs on every other. `tools/ready_shaders.py`:
 
 1. `collect` plays every level of the single game on the PC, walks, looks around and shoots, and notes the key of each shader (`P2_KEYS`: every
-   frame, without drawing). With `--shift N` the weapons are others. Two passes over all 97 levels: 891 keys.
+   frame, without drawing). With `--shift N` the weapons are others. Two passes over all 97 levels: 891 keys. With `--world` it is
+   what our own renderer needs (`world_test.c`, `build/boot/boot_world`), from the start of each level.
 2. `list` makes the texts. A vertex shader depends on the lights that shine on a thing, up to eight of three types. Their order changed the text but not
    the picture, so `shader_keys()` now sorts them; that leaves 165 mixes. Materials seen with at least five mixes get all of them, the others the 40
    most common. Each known shader is also made with and without fog, pixel shaders with and without the test for transparency.

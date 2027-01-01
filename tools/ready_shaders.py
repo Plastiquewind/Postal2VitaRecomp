@@ -38,7 +38,7 @@ def steps(number, shift=0):
     return "|".join(out + ["20:end"])
 
 
-def collect(maps, jobs, seconds, shift):
+def collect(maps, jobs, seconds, shift, world):
     (d.ROOT / "build/shaders").mkdir(parents=True, exist_ok=True)
     work, lock, bad = queue.Queue(), threading.Lock(), []
     for item in enumerate(maps):
@@ -51,8 +51,8 @@ def collect(maps, jobs, seconds, shift):
             except queue.Empty:
                 return
             run = f"collect_{n}"
-            command = [sys.executable, str(d.ROOT / "tools/boot.py"), "--no-build", "--draw", "--name", run, "--seconds", str(seconds), "--steps", steps(number, shift)]
-            subprocess.run(command + ([name] if name else []), capture_output=True, creationflags=d.PROCESS, env={**os.environ, "P2_ENV": "P2_KEYS=1 " + os.environ.get("P2_ENV", "")})
+            command = [sys.executable, str(d.ROOT / "tools/boot.py"), "--no-build", "--draw", "--name", run, "--seconds", str(seconds), "--steps", "20:end" if world else steps(number, shift)]
+            subprocess.run(command + ([name] if name else []), capture_output=True, creationflags=d.PROCESS, env={**os.environ, **({"P2_BOOT": str(d.ROOT / "build/boot/boot_world")} if world else {}), "P2_ENV": "P2_KEYS=1 " + os.environ.get("P2_ENV", "")})
             text = (d.ROOT / f"build/{run}.txt").read_text(encoding="utf-8", errors="replace")
             ended = "STEP 20:end" in text
             why = "" if ended else next((line for line in text.splitlines() if line.startswith(("FAULT", "TRAP", "out of memory"))), "ran out of time")
@@ -155,7 +155,7 @@ def fetch():
     made = {k: v for k, v in made.items() if v}
     missing = [k for k in wanted if k not in made]
     print(len(wanted), "wanted,", len(missing), "not made, of these the compiler refuses", len(refused))
-    entries = sorted(k for k in wanted if k in made)
+    entries = sorted(made)                       # also those of earlier lists: which mixes of lights are the common ones changes with each collection
     at, index = 8 + 16 * len(entries), b""
     for k in entries:
         index += struct.pack("<4I", *k, at, len(made[k]))
@@ -169,6 +169,7 @@ def main():
     p.add_argument("action", choices=["collect", "list", "send", "fetch"])
     p.add_argument("maps", nargs="*")
     p.add_argument("--shift", type=int, default=0, help="other weapons in each level than the last time")
+    p.add_argument("--world", action="store_true", help="what the renderer of our own needs (world_test.c): only the start of each level, with build/boot/boot_world")
     p.add_argument("--seen", action="store_true")
     p.add_argument("--jobs", type=int, default=7)
     p.add_argument("--seconds", type=int, default=240)
@@ -176,7 +177,7 @@ def main():
     if args.action != "collect":
         return {"list": lambda: write_list(args.seen), "send": send, "fetch": fetch}[args.action]()
     maps = args.maps or [""] + sorted(m.name for m in (GAME / "Maps").glob("*.fuk") if not m.name.startswith(("MP", "Startup-MP", "TestSub", "Entry")))
-    collect(maps, args.jobs, args.seconds, args.shift)
+    collect(maps, args.jobs, args.seconds, args.shift, args.world)
 
 
 if __name__ == "__main__":

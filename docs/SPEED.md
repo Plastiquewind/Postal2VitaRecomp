@@ -1438,5 +1438,12 @@ On the Vita each run made four changes with the renderer on, without a trap or f
 | `suburbs-3` again, with nearer fog | 21.8 to 22.3 | 16.4 to 16.9 |
 | `EastMall` | 46.3 to 46.6 | 23.3 to 23.4 |
 
-**Open.** Hills behind the end of the fog stand as dark shapes before the sky, where the game leaves them out. In `suburbs-1` and `Police` 17 vertex shaders were missing on the Vita (`0 bytes` in the log of run 260), as the ready-made list was collected
-with the game's own drawing, and no compiler loads in this build. What needs one of them is not drawn. All were asked for while the whole level was shown, and nothing was missing in the views looked at; other views were not.
+**Hills behind the fog.** Our renderer showed them as dark shapes before the sky, where the game leaves them out. The game drops a mesh or a part of the ground once its box lies wholly behind the plane where the fog ends, and never a wall of
+the level. For a mesh that is the box of the whole mesh, turned with it and boxed again, so larger than what is drawn; for the ground it is the box of that part. `measure_box` in `world_test.c` now works out the same box, and a part of the ground
+that we cut into smaller pieces keeps the box of the whole. A first try with the box of each piece also lost hills that the game shows (`Estates`, run 263). Compared on the PC with `P2_PAIR`, pixels off by more than 16: none in `forest`, `Compound` and
+three places of `suburbs-3` (1.34 % at its start before), 0.04 % in `Estates` (a distant person), 0.02 % in `suburbs-1` (a fence). The final rule has not been on the Vita.
+
+**Shaders (run 263).** In `suburbs-1` and `Police` 17 vertex shaders were missing (run 260), as the list was collected with the game's own drawing. With `ready_shaders.py collect --world` the renderer notes every look of a level as it will draw it, also where
+nobody goes: 257 keys more in 92 levels. The Vita compiled the new ones in 40 minutes, and the package has 9,276 shaders now (17.9 MB, was 12.3). `fetch` keeps those of earlier lists, since which mixes of lights are the common ones changes with each
+collection. In run 263 (`suburbs-3`, `suburbs-1`, `Estates`, `Police`, `EastMall`) nothing was missing; one pixel shader of `EastMall`, `f_9DFA7E90`, came from the card and is not in the package yet. That run had no trap or fault, and standing at the
+start of each level took 17.2 to 17.5 ms (the game's way 28.1 to 28.6), 14.8 to 15.4 (21.7 to 21.8), 14.7 to 15.8 (19.1 to 20.0), 15.1 to 15.8 (19.5 to 19.8) and 15.7 to 17.4 (38.8 to 39.6).

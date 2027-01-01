@@ -32,19 +32,21 @@
 #define SKY_ROOM 20000.0f                   /* pieces nearer than this to the sky's middle are the sky */
 #define BLOCK 2400.0f                      /* walls with one material are cut into blocks of 30 m */
 
+#define BALL 10                             /* of a piece: its middle and radius; then the middle and half the size of the box by which the game leaves it out */
 typedef struct {
     d3d_buffer *stream[D3D_STREAMS], *indices;
     uint32_t primitive, count, first, low, used, base, look, place, run, mark, pass, section, solid, copied;      /* solid: the first pass over these triangles lets nothing through; copied: the indices are a buffer of their own */
 } piece;
 static struct {
     piece piece[PIECES];
-    float ball[4][PIECES], world[PLACES][16];
+    float ball[BALL][PIECES], world[PLACES][16];
     uint16_t order[PIECES];
     uint32_t table[65536], look_hash[LOOKS];
     uint8_t look[LOOKS][HEAD];
     uint16_t lit_by[PLACES];                /* 0: no light, else a set and one */
     struct { uint32_t count; d3d_light lamp[LAMPS]; } lit[LIT];
 } *all;
+/* ball: middle, radius, and half of the box's size */
 static uint32_t pieces, looks, fixed_pieces, places, draws, run_number, left_out[4], ready;
 static uint64_t collecting;
 static d3d_buffer own_indices;
@@ -189,6 +191,32 @@ static int with_textures(d3d_state *s)
     return all_there;
 }
 
+/* The box by which the game leaves out a mesh or a part of the ground: that of the whole mesh, which has its vertices for itself, and around that box again
+ * once it is turned. So it is mostly larger than what is drawn. The parts of the ground share their vertices: there it is the box of what is drawn. */
+#define MESH_STRIDE 24u
+static void measure_box(uint32_t n, const d3d_state *s, const d3d_buffer *b, uint32_t offset, uint32_t stride, uint32_t from, uint32_t used)
+{
+    static struct { const d3d_buffer *of; uint32_t loads; float low[3], high[3]; } known[256];
+    const uint32_t at = ADDRESS(b) / sizeof *b % 256;
+    const int mesh = stride == MESH_STRIDE;
+    if (!mesh || known[at].of != b || known[at].loads != host_level_loads) {
+        float *low = known[at].low, *high = known[at].high;
+        for (int k = 0; k < 3; ++k) { low[k] = 1e30f; high[k] = -1e30f; }
+        for (uint32_t i = mesh ? 0 : from; (i + 1) * stride <= b->length && (mesh || i < from + used); ++i) {
+            const float *p = (const float *)(const void *)(b->data + i * stride + offset);
+            for (int k = 0; k < 3; ++k) { if (p[k] < low[k]) low[k] = p[k]; if (p[k] > high[k]) high[k] = p[k]; }
+        }
+        known[at].of = mesh ? b : NULL; known[at].loads = host_level_loads;
+    }
+    for (int k = 0; k < 3; ++k) {
+        float c = s->world[12 + k], half = 0;
+        for (int d = 0; d < 3; ++d) {
+            c += s->world[4 * d + k] * (known[at].low[d] + known[at].high[d]) / 2;
+            half += fabsf(s->world[4 * d + k]) * (known[at].high[d] - known[at].low[d]) / 2;
+        }
+        all->ball[4 + k][n] = c; all->ball[7 + k][n] = half;
+    }
+}
 static void measure_ball(uint32_t n, const d3d_state *s, const d3d_draw *d)
 {
     const d3d_element *e = &s->layout.element[VR_POSITION];
@@ -211,6 +239,7 @@ static void measure_ball(uint32_t n, const d3d_state *s, const d3d_draw *d)
         all->ball[k][n] = c;
     }
     all->ball[3][n] = sqrtf(r);
+    measure_box(n, s, b, e->offset, stride, from, used);
 }
 
 static uint32_t learning;                   /* how many objects are waited for in this frame */
@@ -418,7 +447,7 @@ static void drop_repeated(void)
             p->count = to;
             if (!to) continue;
         }
-        if (kept != n) { all->piece[kept] = *p; for (int d = 0; d < 4; ++d) all->ball[d][kept] = all->ball[d][n]; }
+        if (kept != n) { all->piece[kept] = *p; for (int d = 0; d < BALL; ++d) all->ball[d][kept] = all->ball[d][n]; }
         all->piece[kept].section = kept;
         ++kept;
     }
@@ -457,6 +486,8 @@ static void cut_walls(void)
             for (uint32_t t = 0; t < p->count; ++t) memcpy(sorted + 3 * cell[of[t]].at++, in + p->first + 3 * t, 6);
             memcpy(in + p->first, sorted, 6 * p->count);
             const piece whole = *p;
+            float box[BALL];
+            for (int d = 4; d < BALL; ++d) box[d] = all->ball[d][n];
             for (uint32_t c = 0, first = whole.first; c < cells; first += 3 * cell[c++].count) {
                 const uint32_t to = c ? pieces++ : n;
                 float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f}, q = 0;
@@ -477,6 +508,7 @@ static void cut_walls(void)
                 all->piece[to].low = least; all->piece[to].used = most - least + 1;
                 for (int d = 0; d < 3; ++d) { const float half = (high[d] - low[d]) / 2; all->ball[d][to] = low[d] + half; q += half * half; }
                 all->ball[3][to] = sqrtf(q);
+                for (int d = 4; d < BALL; ++d) all->ball[d][to] = box[d];       /* the game leaves out the whole, or nothing of it */
             }
         }
         free(of); free(sorted);
@@ -556,18 +588,19 @@ static void lay_out(void)
     for (uint32_t start = 0; start < pieces; ++start) {
         if (order[start] == start) continue;
         const piece kept = all->piece[start];
-        const float ball[4] = {all->ball[0][start], all->ball[1][start], all->ball[2][start], all->ball[3][start]};
+        float ball[BALL];
+        for (int i = 0; i < BALL; ++i) ball[i] = all->ball[i][start];
         uint32_t to = start;
         for (;;) {
             const uint32_t from = order[to];
             order[to] = (uint16_t)to;
             if (from == start) break;
             all->piece[to] = all->piece[from];
-            for (int i = 0; i < 4; ++i) all->ball[i][to] = all->ball[i][from];
+            for (int i = 0; i < BALL; ++i) all->ball[i][to] = all->ball[i][from];
             to = from;
         }
         all->piece[to] = kept;
-        for (int i = 0; i < 4; ++i) all->ball[i][to] = ball[i];
+        for (int i = 0; i < BALL; ++i) all->ball[i][to] = ball[i];
     }
 }
 /* Two pieces that differ only in where their indices lie, one behind the other. */
@@ -575,6 +608,17 @@ static int goes_on(const piece *p, const piece *q)
 {
     return p->look == q->look && p->place == q->place && p->base == q->base && p->indices == q->indices && p->primitive == 4 && q->primitive == 4
         && q->first == p->first + 3 * p->count && !memcmp(p->stream, q->stream, sizeof p->stream);
+}
+/* The game never leaves out a wall for being behind the fog, as it does with meshes and the ground: a wall gets a box that is never behind it. The indices of the ground are
+ * sent anew for every draw too, but its vertices are smaller. */
+#define WALL_STRIDE 40u
+#define NO_BOX 1e9f
+static void walls_stay(void)
+{
+    for (uint32_t i = 0; i < pieces; ++i) {
+        const d3d_state *l = (const d3d_state *)(const void *)all->look[all->piece[i].look];
+        if (all->piece[i].indices == &own_indices && l->stream[0].stride == WALL_STRIDE) all->ball[7][i] = NO_BOX;
+    }
 }
 /* ---- objects that may move
  * Doors, bottles, pickups, windows: all with a static mesh. In the frame that shows the whole level each is drawn at its place, so its matrix leads to its pieces. They
@@ -1445,6 +1489,25 @@ void world_test_scene(world_camera *c, uint32_t scene)
 
 #ifdef __vita__
 static void drawing_ends(void);
+#else
+/* For tools/ready_shaders.py: every look of the level as it will be drawn from here, also where nobody goes in the test. With P2_KEYS a draw only notes its shaders. */
+static void note_look(uint32_t look, uint32_t lit)
+{
+    static d3d_state s;
+    const d3d_draw d = {.primitive = 4};
+    memset(&s, 0, sizeof s);
+    memcpy(&s, all->look[look], HEAD);
+    for (uint32_t q = 0; lit && q < all->lit[lit - 1].count; ++q) { s.light_on[q] = 1; s.light[q] = all->lit[lit - 1].lamp[q]; }
+    gpu_draw(&s, &d);
+}
+static void note_keys(void)
+{
+    for (uint32_t i = 0; i < pieces; ++i) note_look(all->piece[i].look, 0);
+    for (uint32_t i = 0; i < things; ++i) {
+        if (thing[i].model == UNKNOWN) continue;
+        for (uint32_t k = 0; k < model[thing[i].model].count; ++k) note_look(all->piece[model_piece[model[thing[i].model].first + k]].look, thing[i].lit);
+    }
+}
 #endif
 static void frame_over(void)
 {
@@ -1456,6 +1519,7 @@ static void frame_over(void)
         qsort(all->order, pieces, sizeof *all->order, by_look);
         lay_out();
         fixed_pieces = pieces;
+        walls_stay();
         for (split = 0; split < pieces && rank_of(&all->piece[split]) <= 50; ++split) { }
         things_find_models();
         moves_match();
@@ -1476,6 +1540,9 @@ static void frame_over(void)
         memset(all->table, 0, sizeof all->table);
         pieces = looks = places = own_used = lits = 0;
     }
+#ifndef __vita__
+    if (precached && ready && getenv("P2_KEYS")) note_keys();
+#endif
     if (precached) textures_taken_back();
     precached = 0;
     if (!ready) { things = things_noted = folks = puffs = lamp_glows = 0; memset(known, 0, sizeof known); }
@@ -1631,9 +1698,12 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
         const uint32_t i = only ? only[k] : from + k;
         const float x = all->ball[0][i], y = all->ball[1][i], z = all->ball[2][i], r = all->ball[3][i];
         const float depth = x * v[2] + y * v[6] + z * v[10] + v[14];
-        if (depth < -r || depth > end + r || r > FAR_AWAY) continue;
+        if (depth < -r || r > FAR_AWAY || (all->ball[7][i] == NO_BOX && depth > end + r)) continue;
         const float side = fabsf(x * v[0] + y * v[4] + z * v[8] + v[12]), up = fabsf(x * v[1] + y * v[5] + z * v[9] + v[13]);
         if (side * a - depth > r * la || up * b - depth > r * lb) continue;
+        /* The game leaves out a mesh or a part of the ground once its box lies behind the end of the fog. */
+        if (all->ball[4][i] * v[2] + all->ball[5][i] * v[6] + all->ball[6][i] * v[10] + v[14]
+            - fabsf(v[2]) * all->ball[7][i] - fabsf(v[6]) * all->ball[8][i] - fabsf(v[10]) * all->ball[9][i] > end && all->ball[7][i] != NO_BOX) continue;
         in_view[n++] = (uint16_t)i;
     }
     const uint64_t picked = host_ticks_us();
