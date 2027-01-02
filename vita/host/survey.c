@@ -193,9 +193,13 @@ static uint32_t find_stops(float (*stop)[3], uint32_t wanted, uint32_t *there)
     for (uint32_t i = 0; places && i < n; ++i) {                /* not near the ways out: they load another level */
         if (!actor(i) || !is_a(actor(i), "Teleporter")) continue;
         const float *const out = (const float *)GPTR(actor(i) + PLACE);
+        static uint32_t radius;             /* some ways out are as wide as a street */
+        if (!radius) radius = object_variable("Actor", "CollisionRadius");
+        const float wide = radius ? MEMF(actor(i) + radius) + 400 : 0, apart = wide > 1000 ? wide : 1000;
+        host_log("way out at %.0f %.0f %.0f, %.0f wide\n", (double)out[0], (double)out[1], (double)out[2], radius ? (double)MEMF(actor(i) + radius) : 0.0);
         for (uint32_t k = 0; k < count;) {
             const float x = places[k][0] - out[0], y = places[k][1] - out[1], z = places[k][2] - out[2];
-            if (x * x + y * y + z * z < 1000.0f * 1000.0f) memcpy(places[k], places[--count], 16); else ++k;
+            if (x * x + y * y + z * z < apart * apart) memcpy(places[k], places[--count], 16); else ++k;
         }
     }
     while (stops < wanted && count) {
@@ -273,6 +277,7 @@ static void tour_frame(void)
 enum { PLACES_MOST = 400, WAYS = 4, LEARN = 34, HOLD = 7, KEPT = 120 };
 static int compare;
 static uint32_t compare_from;                /* the first place to look at: a check goes on behind the place where the player died */
+static int compare_began;
 void survey_compare(int places, int from) { compare = places; compare_from = from > 0 ? (uint32_t)from : 0; }
 static void pause_game(int yes)
 {
@@ -286,18 +291,22 @@ static void compare_frame(void)
     extern int fog_fixed, gpu_no_fade, world_test_tell_unknown;
     static float stop[PLACES_MOST][3];
     static uint32_t stops, number, compared_in, kept, bad;
+    static float clock;                     /* of the level: a new level can lie where the one before lay */
     if (!find_places()) return;
     if (compare > 0) {
         uint32_t count;
         stops = find_stops(stop, (uint32_t)(compare < PLACES_MOST ? compare : PLACES_MOST), &count);
         host_log("COMPARE begins: %u places of %u\n", (unsigned)stops, (unsigned)count);
-        compare = -1; kept = bad = 0; number = (compare_from < stops ? compare_from : stops) * WAYS * (LEARN + 3 * HOLD); compared_in = level; fog_fixed = 4800; gpu_no_fade = 1;
+        compare = -1; compare_began = 1; kept = bad = 0; number = (compare_from < stops ? compare_from : stops) * WAYS * (LEARN + 3 * HOLD); compared_in = level; fog_fixed = 4800; gpu_no_fade = 1;
         phases_way(1);
     }
     const uint32_t step = number % (LEARN + 3 * HOLD), view = number / (LEARN + 3 * HOLD);
-    if (compared_in != level || view == stops * WAYS) {
-        host_log("COMPARE ends%s: %u views, %u with something else in them\n", compared_in != level ? ", another level" : "", (unsigned)view, (unsigned)bad);
-        if (compared_in == level) pause_game(0);
+    if (!number || compare_began) { compare_began = 0; clock = 0; }
+    const int left = compared_in != level || MEMF(actor(0) + at.seconds) < clock;
+    clock = MEMF(actor(0) + at.seconds);
+    if (left || view == stops * WAYS) {
+        host_log("COMPARE ends%s: %u views, %u with something else in them\n", left ? ", another level" : "", (unsigned)view, (unsigned)bad);
+        if (!left) pause_game(0);
         compare = 0; fog_fixed = gpu_no_fade = 0; phases_way(1);
         return;
     }

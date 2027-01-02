@@ -51,6 +51,10 @@ static struct {
 static uint32_t pieces, looks, fixed_pieces, places, draws, run_number, left_out[4], ready;
 static uint64_t collecting;
 static d3d_buffer own_indices;
+#define NO_BOX 1e9f
+#define NEVER_DRAWN 0x81u                   /* a wall's flags: sky, invisible */
+#define PORTAL 0x4000000u
+static uint32_t level_model;                /* the walls of the level */
 static uint32_t own_used;
 static float last_view[16];
 static uint32_t lits;
@@ -60,6 +64,9 @@ static float sky_of[3];                     /* the sky's middle that the list of
 
 /* The camera's own zone has the fog, and names the zone whose room is the sky; that one is seen from its own place, turned like the camera. */
 static void leave_out_unseen(uint32_t model);
+#ifndef __vita__
+static void walls_missing(uint32_t model);
+#endif
 static void grounds_find(uint32_t level);
 static uint32_t doors, grounds;
 static int mirrored(const d3d_state *s);
@@ -80,7 +87,11 @@ static void world_camera_of(world_camera *c, uint32_t scene)
         region = object_variable("Actor", "Region"); location = object_variable("Actor", "Location"); pawn = object_variable("Controller", "Pawn");
         sky_zone = object_variable("ZoneInfo", "SkyZone");
     }
+#ifndef __vita__
+    if (ready && !unseen_left_out && getenv("P2_WALLS")) walls_missing(MEM32(scene + 0x1BC));
+#endif
     if (ready && !unseen_left_out) { unseen_left_out = 1; doors = grounds = 0; leave_out_unseen(MEM32(scene + 0x1BC)); grounds_find(MEM32(MEM32(MEM32(MEM32(scene + 4) + 0x30) + 0x80) + 0x84)); }
+    level_model = MEM32(scene + 0x1BC);
     memcpy(c->view, GPTR(scene + 0x10), 64);
     memcpy(c->projection, GPTR(scene + 0x90), 64);
     const uint32_t player = MEM32(MEM32(scene + 4) + 0x30), who = player && MEM32(player + pawn) ? MEM32(player + pawn) : player, zone = who ? MEM32(who + region) : 0;
@@ -510,6 +521,155 @@ static void drop_repeated(void)
     pieces = kept;
 }
 
+#ifndef __vita__
+/* For tests: the walls of the level of which no triangle was collected. They would be holes. */
+static int lies_in(const float (*c)[3], const float *plane, const float *ball);
+static void walls_missing(uint32_t model)
+{
+    const uint32_t nodes = MEM32(model + 0x58), count = MEM32(model + 0x5C), surfaces = MEM32(model + 0x98);
+    const uint16_t *const in = (const uint16_t *)(const void *)own_indices.data;
+    uint8_t *const has = calloc(count + 1, 1);
+    uint32_t missing = 0, all_walls = 0, sections_gone = 0;
+    for (uint32_t k = 0; has && k < pieces; ++k) {
+        const piece *const p = &all->piece[k];
+        const float *const m = all->world[p->place];
+        if (p->indices != &own_indices || p->primitive != 4 || m[0] != 1 || m[12] != 0 || m[13] != 0 || m[14] != 0) continue;
+        for (uint32_t t = 0; t < p->count; ++t) {
+            float c[3][3];
+            for (uint32_t i = 0; i < 3; ++i) memcpy(c[i], corner(p, in[p->first + 3 * t + i]), 12);
+            for (uint32_t i = 0; i < count; ++i) if (!has[i] && MEM8(nodes + i * 0x90 + 0x6E) && lies_in((const float (*)[3])c, GPTR(nodes + i * 0x90), GPTR(nodes + i * 0x90 + 0x44))) has[i] = 1;
+        }
+    }
+    for (uint32_t i = 0; has && i < count; ++i) {
+        const uint32_t node = nodes + i * 0x90, surface = surfaces + (MEM32(node + 0x34) << 6), flags = MEM32(surface + 4);
+        const float *const at = GPTR(node + 0x44);
+        char name[64] = "none";
+        if (!MEM8(node + 0x6E) || flags & (NEVER_DRAWN | PORTAL)) continue;
+        ++all_walls;
+        if (has[i]) continue;
+        ++missing;
+        if (MEM32(surface)) object_name(name, MEM32(surface));
+        if ((int32_t)MEM32(node + 0x78) < 0) ++sections_gone;
+        host_log("WALL missing %u: flags %08X, %s, section %d, %u corners, at %.0f %.0f %.0f radius %.0f, plane %.2f %.2f %.2f, zones %u and %u\n", (unsigned)i, (unsigned)flags, name, (int)MEM32(node + 0x78),
+                 MEM8(node + 0x6E), (double)at[0], (double)at[1], (double)at[2], (double)at[3], (double)MEMF(node), (double)MEMF(node + 4), (double)MEMF(node + 8), MEM8(node + 0x6C), MEM8(node + 0x6D));
+    }
+    host_log("WALLS %u of %u missing, %u of them in no section\n", (unsigned)missing, (unsigned)all_walls, (unsigned)sections_gone);
+    free(has);
+}
+#endif
+/* The engine does not send every wall while it shows the whole level: 20 of slaughterhouse were missing, and beside a door one saw the blue wall that holds the sky. Those are
+ * taken from the level: each wall knows its section and the first of its corners there, which are drawn as a fan. Which section a piece shows is found from the corners of one of
+ * its triangles. A section with several passes gets the walls in each. */
+#define NODE_SECTION 0x78u
+#define NODE_CORNER 0x7Cu
+#define NODE_CORNERS 0x6Eu
+static int lies_in(const float (*c)[3], const float *plane, const float *ball);
+static void add_walls(void)
+{
+    enum { GROUPS = 1024 };
+    static struct { uint32_t section, piece; } group[GROUPS];
+    if (!level_model) { host_log("WORLD the level's walls are not known, so none can be added\n"); return; }
+    const uint32_t nodes = MEM32(level_model + 0x58), count = MEM32(level_model + 0x5C), surfaces = MEM32(level_model + 0x98), before = pieces;
+    const uint16_t *const in = (const uint16_t *)(const void *)own_indices.data;
+    uint16_t *const out = (uint16_t *)(void *)own_indices.data;
+    uint32_t most = 0, sections = 0, groups = 0, added = 0, nowhere = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t node = nodes + i * 0x90, section = MEM32(node + NODE_SECTION), end = MEM32(node + NODE_CORNER) + MEM8(node + NODE_CORNERS);
+        if (!MEM8(node + NODE_CORNERS) || (int32_t)section < 0 || (int32_t)MEM32(node + NODE_CORNER) < 0) continue;
+        if (section >= sections) sections = section + 1;
+        if (end > most) most = end;
+    }
+    uint32_t *const start = calloc(sections + 2, sizeof *start), *const list = calloc(count + 1, sizeof *list), *const owner = calloc(most + 1, sizeof *owner);
+    uint8_t *const has = calloc(count + 1, 1);
+    if (!start || !list || !owner || !has || most > 1u << 20) { free(start); free(list); free(owner); free(has); return; }
+    /* the walls by section */
+#define LISTED(node) (MEM8((node) + NODE_CORNERS) && MEM32((node) + NODE_SECTION) < sections && (int32_t)MEM32((node) + NODE_CORNER) >= 0)
+    for (uint32_t i = 0; i < count; ++i) if (LISTED(nodes + i * 0x90)) ++start[MEM32(nodes + i * 0x90 + NODE_SECTION) + 2];
+    for (uint32_t i = 2; i < sections + 2; ++i) start[i] += start[i - 1];
+    for (uint32_t i = 0; i < count; ++i) if (LISTED(nodes + i * 0x90)) list[start[MEM32(nodes + i * 0x90 + NODE_SECTION) + 1]++] = i;
+    for (uint32_t k = 0; k < before; ++k) {
+        const piece *const p = &all->piece[k];
+        const float *const m = all->world[p->place];
+        uint32_t section = UINT32_MAX;
+        if (p->indices != &own_indices || p->primitive != 4 || !p->count || m[0] != 1 || m[12] != 0 || m[13] != 0 || m[14] != 0) continue;
+        for (uint32_t t = 0; t < p->count && t < 4 && section == UINT32_MAX; ++t) {
+            float c[3][3];
+            uint32_t v[3];
+            for (uint32_t i = 0; i < 3; ++i) { v[i] = in[p->first + 3 * t + i]; memcpy(c[i], corner(p, v[i]), 12); v[i] += p->base; }
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t node = nodes + i * 0x90, first = MEM32(node + NODE_CORNER), n = MEM8(node + NODE_CORNERS);
+                if (!LISTED(node) || v[0] - first >= n || v[1] - first >= n || v[2] - first >= n || !lies_in((const float (*)[3])c, GPTR(node), GPTR(node + 0x44))) continue;
+                section = MEM32(node + NODE_SECTION);
+                break;
+            }
+        }
+        if (section == UINT32_MAX) continue;
+        for (uint32_t i = start[section]; i < start[section + 1]; ++i) {
+            const uint32_t node = nodes + list[i] * 0x90;
+            for (uint32_t n = MEM8(node + NODE_CORNERS), first = MEM32(node + NODE_CORNER); n--;) owner[first + n] = list[i] + 1;
+        }
+        for (uint32_t t = 0; t < p->count; ++t) {
+            const uint32_t v = in[p->first + 3 * t] + p->base, of = v < most ? owner[v] : 0;
+            if (of) has[of - 1] = 1;
+        }
+        for (uint32_t i = start[section]; i < start[section + 1]; ++i) {
+            const uint32_t node = nodes + list[i] * 0x90;
+            memset(owner + MEM32(node + NODE_CORNER), 0, MEM8(node + NODE_CORNERS) * sizeof *owner);
+        }
+        uint32_t g = 0;
+        while (g < groups && (group[g].section != section || all->piece[group[g].piece].look != p->look)) ++g;
+        if (g == groups && groups < GROUPS) { group[groups].section = section; group[groups++].piece = k; }
+    }
+    for (uint32_t g = 0; g < groups; ++g) {
+        const piece *const like = &all->piece[group[g].piece];
+        uint32_t low = UINT32_MAX, high = 0, size = 0;
+        float least[3] = {1e30f, 1e30f, 1e30f}, top[3] = {-1e30f, -1e30f, -1e30f}, q = 0;
+        /* which way round the corners go */
+        const uint16_t *const t = in + like->first;
+        const uint32_t turned = (t[0] < t[1]) + (t[1] < t[2]) + (t[2] < t[0]) < 2;
+        for (uint32_t i = start[group[g].section]; i < start[group[g].section + 1]; ++i) {
+            const uint32_t node = nodes + list[i] * 0x90, n = MEM8(node + NODE_CORNERS), first = MEM32(node + NODE_CORNER) - like->base;
+            if (has[list[i]] || MEM32(surfaces + (MEM32(node + 0x34) << 6) + 4) & (NEVER_DRAWN | PORTAL) || n < 3) continue;
+            if (first + n > 65535 || own_used + 2 * (size + 3 * (n - 2)) > INDEX_ROOM) break;
+            for (uint32_t k = 1; k + 1 < n; ++k) {
+                out[own_used / 2 + size++] = (uint16_t)first;
+                out[own_used / 2 + size++] = (uint16_t)(first + k + turned);
+                out[own_used / 2 + size++] = (uint16_t)(first + k + 1 - turned);
+            }
+            for (uint32_t k = 0; k < n; ++k) {
+                const float *const v = corner(like, first + k);
+                for (int d = 0; d < 3; ++d) { least[d] = fminf(least[d], v[d]); top[d] = fmaxf(top[d], v[d]); }
+            }
+            if (first < low) low = first;
+            if (first + n - 1 > high) high = first + n - 1;
+            ++added;
+        }
+        if (!size) continue;
+        if (pieces == PIECES) { full(8, "pieces"); break; }
+        piece *const p = &all->piece[pieces];
+        *p = *like;
+        p->first = own_used / 2; p->count = size / 3; p->low = low; p->used = high - low + 1; p->section = pieces;
+        own_used += 2 * size;
+        for (int d = 4; d < BALL; ++d) all->ball[d][pieces] = all->ball[d][group[g].piece];
+        for (int d = 0; d < 3; ++d) {
+            const float half = (top[d] - least[d]) / 2, middle = all->ball[4 + d][pieces], wide = all->ball[7 + d][pieces];
+            all->ball[d][pieces] = least[d] + half; q += half * half;
+            if (all->ball[7][group[g].piece] == NO_BOX) continue;
+            const float from = fminf(middle - wide, least[d]), to = fmaxf(middle + wide, top[d]);
+            all->ball[4 + d][pieces] = (from + to) / 2; all->ball[7 + d][pieces] = (to - from) / 2;
+        }
+        all->ball[3][pieces++] = sqrtf(q);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t node = nodes + i * 0x90;
+        if (!LISTED(node) || has[i] || MEM32(surfaces + (MEM32(node + 0x34) << 6) + 4) & (NEVER_DRAWN | PORTAL)) continue;
+        uint32_t g = 0;
+        while (g < groups && group[g].section != MEM32(node + NODE_SECTION)) ++g;
+        nowhere += g == groups;
+    }
+    host_log("WORLD %u walls that the engine did not show were added, in %u pieces; %u more belong to sections that it did not show at all\n", (unsigned)added, (unsigned)(pieces - before), (unsigned)nowhere);
+    free(start); free(list); free(owner); free(has);
+}
 static void cut_walls(void)
 {
     enum { CELLS = 1024 };
@@ -572,19 +732,18 @@ static void cut_walls(void)
 
 /* Some surfaces of a level are never drawn: windows to the sky, and walls that only stop people. The frame that shows the whole level draws them like others.
  * A section's surfaces have the same flags, so some of its triangles are held against the planes of all such surfaces. For the game's thread. */
-#define NEVER_DRAWN 0x81u                   /* sky, invisible */
 #define MIRRORED 0x20000000u             /* eight surfaces of suburbs-3 have it, those of bathrooms and bars */
 #define MIRRORS 64u
 static float mirror[MIRRORS][8];            /* the plane, then the middle and the radius */
 static uint32_t mirrors;
 #ifdef __vita__
 static uint32_t larges;                     /* draw_cut */
-static uint8_t large_known[PIECES];
+static uint8_t large_known[2][PIECES];       /* of the large triangles, and of those of middle size */
+static float large_reach[2][PIECES];       /* the radius of the largest triangle of a piece; 0: not known yet */
 #endif
 /* The game draws the ground only when the zone that it belongs to is seen. Ours always drew it, and where it runs through a cellar of suburbs-1, brown planks seemed to lean
  * on the walls. Here one goes from the zone of the eye through all ways between zones that lie in the picture, and within the part of it that the ways before left open. Each
  * way counts as large as the upright rectangle around it on the screen, so that a zone may be taken for seen that is not, but never the other way round. */
-#define PORTAL 0x4000000u
 #define DOORS 1024u
 #define ZONES_MOST 256u
 #define DOOR_CORNERS 16u
@@ -930,7 +1089,6 @@ static int goes_on(const piece *p, const piece *q)
 /* The game never leaves out a wall for being behind the fog, as it does with meshes and the ground: a wall gets a box that is never behind it. The indices of the ground are
  * sent anew for every draw too, but its vertices are smaller. */
 #define WALL_STRIDE 40u
-#define NO_BOX 1e9f
 static void walls_stay(void)
 {
     for (uint32_t i = 0; i < pieces; ++i) {
@@ -956,9 +1114,12 @@ static void walls_stay(void)
 #define STATIC_MESH 0x150u
 #define SIZE 0x15Cu
 int object_light(uint32_t object, uint32_t *color);         /* drawn_objects.c */
-typedef struct { uint32_t actor, number, mesh, skin, place[6], size[7]; uint16_t model, lit, tries, sure, alone; float reach, world[16], ball[4], tried[3]; uint32_t try_at; } thing_kept;
+typedef struct { uint32_t actor, number, mesh, skin, place[6], size[7]; uint16_t model, lit, tries, sure, alone; float reach, world[16], ball[4], tried[3]; uint32_t try_at;     uint8_t sorted;
+} thing_kept;
 static thing_kept thing[THINGS];
+#define GOES_TO_LIST (0x7C / 4)            /* in the record that the game makes of an object */
 static struct { uint32_t mesh, skin, first, count; float reach; } model[MODELS];
+static uint8_t model_sorted[MODELS];       /* the game puts it on the list of what lets something through, even if nothing of it does: the frame of a glass door */
 static uint16_t model_piece[MODEL_PIECES];
 static struct shown_thing { uint16_t model, lit, own; uint32_t ambient, in_view; float far, reach, world[16]; } shown[SHOWN];
 static void puff_new(uint32_t actor);
@@ -1015,6 +1176,8 @@ static void thing_look(thing_kept *t)
     g_ecx = ADDRESS(record);
     guest_call(0x98459420u, 1, &t->actor, 1);
     memcpy(t->ball, &record[0x64 / 4], 16);
+    t->sorted = record[GOES_TO_LIST] != 0;
+    if (t->model != UNKNOWN && t->sorted) model_sorted[t->model] = 1;
 }
 static void thing_new(uint32_t a, int also_fixed)
 {
@@ -1186,7 +1349,7 @@ static void things_find_models(void)
     }
     host_log("WORLD %u pieces belong to no object\n", (unsigned)nobody);
     g_eax = eax; g_ecx = ecx; g_edx = edx;
-    for (uint32_t i = 0; i < things; ++i) { thing_kept *t = &thing[i]; t->model = (uint16_t)model_of(t->mesh, t->skin); t->reach = t->model != UNKNOWN ? model[t->model].reach * largest(t->world) : 0; }
+    for (uint32_t i = 0; i < things; ++i) { thing_kept *t = &thing[i]; t->model = (uint16_t)model_of(t->mesh, t->skin); t->reach = t->model != UNKNOWN ? model[t->model].reach * largest(t->world) : 0; if (t->model != UNKNOWN && t->sorted) model_sorted[t->model] = 1; }
     host_log("WORLD %u objects, %u of them found in the picture, %u models with %u pieces, %u sets of lights; %u that never move were not drawn\n", (unsigned)things, (unsigned)found, (unsigned)models, (unsigned)model_pieces, (unsigned)lits, (unsigned)fixed);
 }
 /* The engine leaves out small things that are far away, also in the frame that shows the whole level, and others come into being later. When one without a model
@@ -1298,7 +1461,7 @@ static void learnt_now(void)
     if (got) for (uint32_t i = 0; i < things; ++i) if (thing[i].model == UNKNOWN) {
         thing_kept *t = &thing[i];
         t->model = (uint16_t)model_of(t->mesh, t->skin);
-        if (t->model != UNKNOWN) t->reach = model[t->model].reach * largest(t->world);
+        if (t->model != UNKNOWN) { t->reach = model[t->model].reach * largest(t->world); model_sorted[t->model] |= t->sorted; }
     }
     host_log("WORLD frame %u: %u of %u objects learnt from the game's own picture, %u mixed; %u models, %u looks\n", (unsigned)frame_number, (unsigned)got, (unsigned)learning, (unsigned)mixed, (unsigned)models, (unsigned)looks);
     learning = 0;
@@ -2018,24 +2181,33 @@ static void passing_now(uint32_t objects, uint32_t last)
     }
     if (passing_count > most) { most = passing_count; host_log("WORLD %u passing lamps, of %u objects that may shine\n", (unsigned)most, (unsigned)maybes); }
 }
-/* A fixed object at a place: its pieces that let something through, in the order in which the game draws them. */
+/* A fixed object at a place that lets something through: all its pieces, in the order in which the game draws them. The game draws such an object whole when its turn comes, so the
+ * solid frame of a window covers the pane of the window behind it where both are equally far. */
 static void pane_new(uint32_t a, uint32_t place)
 {
     static uint32_t record[0x24] __attribute__((aligned(16)));
     const uint32_t mesh = MEM32(a + STATIC_MESH), first = pane_pieces;
-    if (panes == PANES && full(20, "fixed objects that let something through")) return;
-    for (uint32_t k = split; k < pieces; ++k) {
+    g_ecx = ADDRESS(record);
+    guest_call(0x98459420u, 1, &a, 1);      /* DRAWN_ACTOR: the ball around it, and the list */
+    int lets = record[GOES_TO_LIST] != 0;
+    for (uint32_t k = split; k < pieces && !lets; ++k) lets = all->piece[k].place == place && !in_pane[k] && stage_of(&all->piece[k]) && all->ball[3][k] <= FAR_AWAY && corners_of(mesh, all->piece[k].stream[0]);
+    if (!lets || (panes == PANES && full(20, "fixed objects that let something through"))) return;
+    for (uint32_t k = 0; k < pieces; ++k) {
         const piece *const p = &all->piece[k];
-        if (p->place != place || in_pane[k] || !stage_of(p) || all->ball[3][k] > FAR_AWAY || !corners_of(mesh, p->stream[0])) continue;
+        if (p->place != place || in_pane[k] || all->ball[3][k] > FAR_AWAY || !corners_of(mesh, p->stream[0])) continue;
         uint32_t to = pane_pieces++;
         for (; to > first && all->piece[pane_piece[to - 1]].section > p->section; --to) pane_piece[to] = pane_piece[to - 1];
         pane_piece[to] = (uint16_t)k; in_pane[k] = 1;
     }
     if (pane_pieces == first) return;
-    g_ecx = ADDRESS(record);
-    guest_call(0x98459420u, 1, &a, 1);      /* DRAWN_ACTOR: the ball around it */
     pane[panes].first = first; pane[panes].count = pane_pieces - first;
     memcpy(pane[panes++].ball, &record[0x64 / 4], 16);
+}
+static int lets_through(uint32_t m)
+{
+    if (model_sorted[m]) return 1;
+    for (uint32_t k = 0; k < model[m].count; ++k) if (stage_of(&all->piece[model_piece[model[m].first + k]])) return 1;
+    return 0;
 }
 static void through_sort(const world_camera *c, const float *eye)
 {
@@ -2055,7 +2227,7 @@ static void through_sort(const world_camera *c, const float *eye)
     }
     for (uint32_t i = 0; i < shown_things; ++i) {
         const uint32_t m = shown[i].model;
-        if (m != of) { of = m; lets = 0; for (uint32_t k = 0; k < model[m].count; ++k) lets |= stage_of(&all->piece[model_piece[model[m].first + k]]) != 0; }
+        if (m != of) { of = m; lets = lets_through(m); }
         if (!lets) continue;
         const float ball[4] = {shown[i].world[12], shown[i].world[13], shown[i].world[14], shown[i].reach};
         if (puff_balls && helds[held_filled] < HELD && before_smoke(ball, eye, shown[i].far)) {
@@ -2634,6 +2806,7 @@ static void frame_over(void)
     if (!ready && all && precached && pieces) {
         uint32_t triangles = 0;
         drop_repeated();
+        add_walls();
         cut_walls();
         for (uint32_t i = 0; i < pieces; ++i) { all->order[i] = (uint16_t)i; triangles += all->piece[i].count; }
         qsort(all->order, pieces, sizeof *all->order, by_look);
@@ -2685,10 +2858,10 @@ void world_test_forget(void)
     if (all) memset(all, 0, sizeof *all);
     told_full = 0;
     pieces = looks = fixed_pieces = places = lits = own_used = draws = ready = laid_count = split = 0;
-    unseen_left_out = collecting_materials = precached = 0;
+    unseen_left_out = collecting_materials = precached = 0; level_model = 0;
     mirrors = 0; mirror_seen = 0;
 #ifdef __vita__
-    larges = 0; memset(large_known, 0, sizeof large_known);
+    larges = 0; memset(large_known, 0, sizeof large_known); memset(large_reach, 0, sizeof large_reach);
 #endif
     collecting = 0; fog_color = 0;
     memset(left_out, 0, sizeof left_out); memset(last_view, 0, sizeof last_view); memset(sky_of, 0xFF, sizeof sky_of);
@@ -2698,6 +2871,7 @@ void world_test_forget(void)
     last_one = 0;
     ranges = 0; memset(range_of, 0, sizeof range_of);
     things = models = model_pieces = shown_things = things_noted = level_noted = learning = puffs = lamp_glows = 0;
+    memset(model_sorted, 0, sizeof model_sorted);
     memset(known, 0, sizeof known); memset(own_lamps, 0, sizeof own_lamps); memset(maybe_known, 0, sizeof maybe_known); maybes = passing_count = 0; panes = pane_pieces = throughs = puff_balls = helds[0] = helds[1] = 0; memset(in_pane, 0, sizeof in_pane);
     folks = bodies = seens = bones_used = shapes = body_learning = 0;
     memset(asks, 0, sizeof asks); memset(ask_drawn, 0, sizeof ask_drawn); memset(behind, 0, sizeof behind);
@@ -2706,6 +2880,74 @@ void world_test_forget(void)
     memset(moves, 0, sizeof moves); memset(look_move, 0, sizeof look_move);
 }
 
+/* ---- materials that change during play
+ * A MaterialSwitch holds several materials, and the level's script says which of them is shown: the walls of the hospital get bloody with the Dude's head injury, the pictures in
+ * rwsblock change. What was gathered still has the old ones. Then the level is gathered anew, as after its start: the engine shows all of it once more when the renderer's mark
+ * for that (+50) is set. Only the changes of two frames in a row that are the same count, so that several in one go cost one gathering. */
+#define SWITCHES 512u
+#define RENDERER_OF_VIEWPORT 0x6Cu
+#define SHOW_ALL 0x50u
+static struct { uint32_t object, now; } switched[SWITCHES];
+static uint32_t switches, switches_known, switch_at, switch_list, switch_material;
+static void switches_find(void)
+{
+    const uint32_t objects = MEM32(GOBJECTS), count = MEM32(GOBJECTS + 4);
+    uint32_t class = 0;
+    if (!switch_at) {
+        switch_at = object_variable("MaterialSwitch", "Current"); switch_list = object_variable("MaterialSwitch", "Materials"); switch_material = object_variable("Modifier", "Material");
+        if (!switch_at || !switch_list || !switch_material) { host_log("WORLD no switches of materials\n"); switch_at = UNKNOWN; }
+    }
+    switches = 0; switches_known = 1;
+    if (switch_at == UNKNOWN) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t o = MEM32(objects + 4 * i), c = o ? CLASS(o) : 0;
+        if (!c) continue;
+        if (!class) {
+            char name[64];
+            static uint32_t last_class;
+            if (c == last_class) continue;
+            last_class = c;
+            object_name(name, c);
+            if (strcmp(name, "MaterialSwitch")) continue;
+            class = c;
+        }
+        if (c != class || MEM32(o + switch_list + 4) < 2) continue;
+        if (switches == SWITCHES) { full(21, "switches of materials"); break; }
+        switched[switches].object = o; switched[switches++].now = MEM32(o + switch_at);
+    }
+    host_log("WORLD %u materials may be switched\n", (unsigned)switches);
+}
+/* For the game's thread, before it draws a frame and while the renderer's has nothing to do. */
+void world_test_switches(uint32_t viewport)
+{
+    static uint32_t before;
+    uint32_t sum = 0, changed = 0;
+    if (!ready) { switches_known = 0; return; }
+    if (!switches_known) { switches_find(); before = 0; }
+#ifndef __vita__
+    static int tried;
+    if (!tried && getenv("P2_SWITCH") && d3d8_frames >= (uint32_t)atoi(getenv("P2_SWITCH"))) {       /* a test: all go on to their next material */
+        tried = 1;
+        for (uint32_t i = 0; i < switches; ++i) {
+            const uint32_t o = switched[i].object, next = (MEM32(o + switch_at) + 1) % MEM32(o + switch_list + 4);
+            MEM32(o + switch_at) = next; MEM32(o + switch_material) = MEM32(MEM32(o + switch_list) + 4 * next);
+        }
+    }
+#endif
+    for (uint32_t i = 0; i < switches; ++i) {
+        const uint32_t now = MEM32(switched[i].object + switch_at);
+        changed += now != switched[i].now;
+        sum = sum * 31 + now + 1;
+    }
+    const int settled = sum == before;
+    before = sum;
+    if (!changed || !settled) return;
+    host_log("WORLD %u materials were switched: the level is gathered anew\n", (unsigned)changed);
+    second_core_wait();
+    world_test_forget();
+    switches_known = 0;
+    MEM32(MEM32(viewport + RENDERER_OF_VIEWPORT) + SHOW_ALL) = 1;
+}
 void world_test_parts_go(void)
 {
     if (!ready && !pieces) return;
@@ -2742,10 +2984,10 @@ static void draw_some(const float *v, const float *projection, const world_fog *
 {
     static d3d_state s;
     const uint32_t m = i->model;
+    if (lets_through(m) != over) return;        /* whole in its turn, as pane_new has it */
     for (uint32_t k = 0; k < model[m].count; ++k) {
         const piece *p = &all->piece[model_piece[model[m].first + k]];
         int taken = 0;
-        if ((stage_of(p) != 0) != over) continue;
         for (const struct shown_thing *t = i; t < next; ++t) {
             if (!t->in_view) continue;
             if (!taken) {
@@ -2841,30 +3083,32 @@ int world_cuts = 1;                         /* "do cut 0": without */
 static uint32_t cuts, cut_looked;
 /* To read the corners out of the chip's memory took 3.3 us a triangle, 3 ms a frame. So each fixed piece keeps those of its large triangles here, in the level's place, from the
  * first time that it lies beside the eye. Small ones cannot reach from behind the eye into the picture: the eye keeps its distance from walls. */
-#define LARGE 16384u
-#define LARGE_EDGE 16.0f
-typedef struct { float at[3][3]; uint32_t number; } large_one;
+#define LARGE 24576u                        /* 864 KB */
+#define LARGE_EDGE 64.0f                    /* large */
+#define MIDDLE_EDGE 16.0f                   /* of middle size: matters only within a few metres, so those of far pieces need no room */
+typedef struct { int16_t at[3][3]; uint16_t number; } large_one;      /* the corners from the middle of the ball, in 1/32767 of its radius */
 static large_one *large;
 static float (*large_ball)[4];              /* looked at first: the middle and the radius, close together in memory */
-static uint32_t large_first[PIECES];
-static uint16_t large_count[PIECES];
+static uint32_t large_first[2][PIECES];
+static uint16_t large_count[2][PIECES];
 static uint32_t corner_index(const piece *p, uint32_t at)
 {
     return p->base + (p->indices->o.format == F_INDEX32 ? ((const uint32_t *)(const void *)p->indices->data)[at] : ((const uint16_t *)(const void *)p->indices->data)[at]);
 }
-static void large_find(const d3d_state *from, uint32_t k)
+static void large_find(const d3d_state *from, uint32_t c, uint32_t k)
 {
     const piece *const p = &all->piece[k];
     const float *const w = from->world;
-    large_known[k] = 1; large_first[k] = larges; large_count[k] = 0;
+    large_known[c][k] = 1; large_first[c][k] = larges; large_count[c][k] = 0;
     if (p->primitive != 4 || (!large_ball && (!(large = memory(LARGE * sizeof *large)) || !(large_ball = memory(LARGE * sizeof *large_ball))))) return;
     const d3d_element *const place = &from->layout.element[VR_POSITION];
     const uint8_t *const places = p->stream[place->stream]->data + place->offset;
     const uint32_t stride = from->stream[place->stream].stride;
+    float widest = .01f;
     for (uint32_t t = 0; t < p->count; ++t) {
-        large_one one;
+        struct { float at[3][3]; } one;
         float longest = 0;
-        one.number = t;
+        if (t > UINT16_MAX) break;
         for (uint32_t i = 0; i < 3; ++i) {
             float f[3];
             memcpy(f, places + corner_index(p, p->first + 3 * t + i) * stride, 12);
@@ -2875,7 +3119,7 @@ static void large_find(const d3d_state *from, uint32_t k)
             const float edge = (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
             if (edge > longest) longest = edge;
         }
-        if (longest < LARGE_EDGE * LARGE_EDGE) continue;
+        if (c ? longest < MIDDLE_EDGE * MIDDLE_EDGE || longest >= LARGE_EDGE * LARGE_EDGE : longest < LARGE_EDGE * LARGE_EDGE) continue;
         if (larges == LARGE) {          /* many places were visited: all start anew, and this one is looked at in the next frame */
             static uint32_t emptied;
             if (emptied && frame_number - emptied < 2) { full(16, "large triangles beside the eye"); return; }
@@ -2892,30 +3136,55 @@ static void large_find(const d3d_state *from, uint32_t k)
             if (d > r) r = d;
         }
         ball[3] = sqrtf(r) + 1;
-        large[larges++] = one; ++large_count[k];
+        if (ball[3] > widest) widest = ball[3];
+        for (int i = 0; i < 3; ++i) for (int q = 0; q < 3; ++q) large[larges].at[i][q] = (int16_t)((one.at[i][q] - ball[q]) * (32767 / ball[3]));
+        large[larges++].number = (uint16_t)t; ++large_count[c][k];
     }
+    large_reach[c][k] = widest;
 }
-static void draw_cut(const d3d_state *from, uint32_t number, const float *v, const float *projection)
+/* A triangle that begins behind the eye comes at most its own width before it, and the picture is narrow there. So where the whole piece is farther away than its largest triangle
+ * allows, nothing of it is cut, and its triangles need no room. In library1 one picture had more than 28,000 of them beside the eye, and most were small and far to the side. */
+static int large_far(uint32_t c, uint32_t k, const float *v, const float *projection)
+{
+    const float r = large_reach[c][k] > 0 ? large_reach[c][k] : LARGE_EDGE, corner = sqrtf(1 + 1 / (projection[0] * projection[0]) + 1 / (projection[5] * projection[5]));
+    const float most = all->ball[3][k] + r + (2 * r + CUT_AT) * corner;
+    float d = 0;
+    for (int q = 0; q < 3; ++q) {
+        const float at = all->ball[0][k] * v[q] + all->ball[1][k] * v[4 + q] + all->ball[2][k] * v[8 + q] + v[12 + q];
+        d += at * at;
+    }
+    return d > most * most;
+}
+static void draw_cut(const d3d_state *from, uint32_t c_of, uint32_t number, const float *v, const float *projection)
 {
     const piece *const p = &all->piece[number];
     static const uint8_t sizes[8] = {4, 8, 12, 16, 4, 4, 4, 8}, floats[8] = {1, 2, 3, 4, 0, 0, 0, 0};
     static const uint8_t order[6] = {0, 1, 2, 0, 2, 3};
     static d3d_state s;
     float all_of[16];
-    if (!large_known[number]) large_find(from, number);
+    if ((c_of || large_reach[c_of][number] > 0) && large_far(c_of, number, v, projection)) return;
+    if (!large_known[c_of][number]) {
+        large_find(from, c_of, number);
+        if (large_known[c_of][number] && large_reach[c_of][number] > 0 && large_far(c_of, number, v, projection)) {
+            larges = large_first[c_of][number]; large_count[c_of][number] = 0; large_known[c_of][number] = 0;
+            return;
+        }
+    }
     for (int i = 0; i < 4; ++i) for (int k = 0; k < 4; ++k)
         all_of[4 * i + k] = v[4 * i] * projection[k] + v[4 * i + 1] * projection[4 + k] + v[4 * i + 2] * projection[8 + k] + v[4 * i + 3] * projection[12 + k];
-    cut_looked += large_count[number];
-    for (uint32_t t = large_first[number], end = t + large_count[number]; t < end; ++t) {
+    cut_looked += large_count[c_of][number];
+    for (uint32_t t = large_first[c_of][number], end = t + large_count[c_of][number]; t < end; ++t) {
         const float *const ball = large_ball[t];
         if (fabsf(ball[0] * v[2] + ball[1] * v[6] + ball[2] * v[10] + v[14]) > ball[3]) continue;
-        const large_one *const one = &large[t];
+        const large_one *const packed = &large[t];
+        float at[3][3];
+        for (int i = 0; i < 3; ++i) for (int q = 0; q < 3; ++q) at[i][q] = ball[q] + packed->at[i][q] * (ball[3] / 32767);
         uint32_t index[3];
         float c[3][4];
-        for (int i = 0; i < 3; ++i) c[i][3] = one->at[i][0] * all_of[3] + one->at[i][1] * all_of[7] + one->at[i][2] * all_of[11] + all_of[15];
+        for (int i = 0; i < 3; ++i) c[i][3] = at[i][0] * all_of[3] + at[i][1] * all_of[7] + at[i][2] * all_of[11] + all_of[15];
         if (c[0][3] > 0 && c[1][3] > 0 && c[2][3] > 0) continue;
         if (c[0][3] <= CUT_AT && c[1][3] <= CUT_AT && c[2][3] <= CUT_AT) continue;
-        for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) c[i][k] = one->at[i][0] * all_of[k] + one->at[i][1] * all_of[4 + k] + one->at[i][2] * all_of[8 + k] + all_of[12 + k];
+        for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) c[i][k] = at[i][0] * all_of[k] + at[i][1] * all_of[4 + k] + at[i][2] * all_of[8 + k] + all_of[12 + k];
         int past = 0;
         for (int k = 0; k < 2; ++k) for (int side = -1; side < 2; side += 2) {
             int n = 0;
@@ -2923,7 +3192,7 @@ static void draw_cut(const d3d_state *from, uint32_t number, const float *v, con
             past |= n == 3;
         }
         if (!past) continue;
-        for (uint32_t i = 0; i < 3; ++i) index[i] = corner_index(p, p->first + 3 * one->number + i);
+        for (uint32_t i = 0; i < 3; ++i) index[i] = corner_index(p, p->first + 3 * packed->number + i);
         /* the corners before the eye, and new ones on the edges that go past it */
         uint8_t corners[4][96], run[6 * 96];
         uint32_t n = 0, size = 0;
@@ -3046,6 +3315,19 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
             - fabsf(v[2]) * all->ball[7][i] - fabsf(v[6]) * all->ball[8][i] - fabsf(v[10]) * all->ball[9][i] > end && all->ball[7][i] != NO_BOX) continue;
         in_view[n++] = (uint16_t)i;
     }
+    /* Walls that let something through come farthest first, as in the game: many write their depth, and a near grating then hid the one behind it. The passes of one wall are equally
+     * far and stay in their order. */
+    if (!only && from && from == split) {
+        static float far[PIECES];
+        for (uint32_t k = 0; k < n; ++k) {
+            const uint16_t i = in_view[k];
+            float d = 0;
+            for (int q = 0; q < 3; ++q) { const float e = all->ball[0][i] * v[q] + all->ball[1][i] * v[4 + q] + all->ball[2][i] * v[8 + q] + v[12 + q]; d += e * e; }
+            uint32_t to = k;
+            for (; to && far[to - 1] < d * .9999f; --to) { far[to] = far[to - 1]; in_view[to] = in_view[to - 1]; }
+            far[to] = d; in_view[to] = i;
+        }
+    }
     const uint64_t picked = host_ticks_us();
     uint32_t look = ~0u, place = ~0u, drawn = 0, flashed = 0;
     int there = 1;
@@ -3088,9 +3370,10 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
         gpu_draw(&s, &d);
 #ifdef __vita__
         const uint32_t cut_before = cuts;
-        for (uint32_t i = first_of; world_cuts && i <= k; ++i) {
+        /* What lets something through would be seen twice: a pane of light in library1 was twice as bright. */
+        for (uint32_t i = first_of; world_cuts && !s.render[RS_ALPHABLEND] && i <= k; ++i) {
             const uint32_t q = in_view[i];
-            if (fabsf(all->ball[0][q] * v[2] + all->ball[1][q] * v[6] + all->ball[2][q] * v[10] + v[14]) < all->ball[3][q]) draw_cut(&s, q, v, projection);
+            if (fabsf(all->ball[0][q] * v[2] + all->ball[1][q] * v[6] + all->ball[2][q] * v[10] + v[14]) < all->ball[3][q]) { draw_cut(&s, 0, q, v, projection); draw_cut(&s, 1, q, v, projection); }
         }
         if (cut_before != cuts) s.version.layout = ++version;
 #else
@@ -3611,6 +3894,9 @@ static int pair_due(uint32_t frame)
 }
 void __real_sub_984774B0(void);
 void second_core_wait(void);
+void __real_sub_983E3DE0(void);
+void __wrap_sub_983E3DE0(void);
+void __wrap_sub_983E3DE0(void) { second_core_wait(); world_test_switches(MEM32(g_esp + 4)); __real_sub_983E3DE0(); }        /* UGameEngine::Draw; on the Vita: phases.c */
 void __wrap_sub_984774B0(void);
 void __wrap_sub_984774B0(void)
 {
