@@ -8,6 +8,13 @@
 #include "objects.h"
 #include "far_ticks.h"
 #include "phases.h"
+#if defined(WORLD_TEST) && defined(__vita__)
+void phases_way(int ours);                  /* phases.c */
+void gpu_keep(int which);                   /* gxm.c */
+uint32_t gpu_kept_differ(uint32_t box[4]);
+void gpu_kept_write(uint32_t number);
+void survey_compare(int places);
+#endif
 
 #if defined(PHASES) || !defined(__vita__)
 
@@ -175,9 +182,39 @@ static void tour_go(const float *to, int view)
     snprintf(text, sizeof text, "%.0f %.0f %.0f %d 0", (double)to[0], (double)to[1], (double)to[2], view * 65536 / VIEWS);
     phases_go(text);
 }
+/* Places of the level between which people walk, each as far as possible from those before; the first is where the player stands. */
+static uint32_t find_stops(float (*stop)[3], uint32_t wanted, uint32_t *there)
+{
+    const uint32_t n = actors();
+    float (*const places)[4] = calloc(n, sizeof *places);      /* and how far from the nearest stop, squared */
+    uint32_t count = 0, stops = 0;
+    memcpy(stop[stops++], GPTR(pawn + PLACE), 12);
+    for (uint32_t i = 0; places && i < n; ++i) if (actor(i) && is_a(actor(i), "PathNode")) { memcpy(places[count], GPTR(actor(i) + PLACE), 12); places[count++][3] = 1e30f; }
+    for (uint32_t i = 0; places && i < n; ++i) {                /* not near the ways out: they load another level */
+        if (!actor(i) || !is_a(actor(i), "Teleporter")) continue;
+        const float *const out = (const float *)GPTR(actor(i) + PLACE);
+        for (uint32_t k = 0; k < count;) {
+            const float x = places[k][0] - out[0], y = places[k][1] - out[1], z = places[k][2] - out[2];
+            if (x * x + y * y + z * z < 1000.0f * 1000.0f) memcpy(places[k], places[--count], 16); else ++k;
+        }
+    }
+    while (stops < wanted && count) {
+        uint32_t best = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            float d = 0;
+            for (int x = 0; x < 3; ++x) d += (places[i][x] - stop[stops - 1][x]) * (places[i][x] - stop[stops - 1][x]);
+            if (d < places[i][3]) places[i][3] = d;
+            if (places[i][3] > places[best][3]) best = i;
+        }
+        memcpy(stop[stops++], places[best], 12);
+    }
+    free(places);
+    *there = count;
+    return stops;
+}
 static void tour_frame(void)
 {
-    static float (*places)[3], stop[STOPS][3];
+    static float stop[STOPS][3];
     static uint32_t count, stops, number, worst_us, worst_view;
     static uint64_t before, us, all, all_chip, longest;
     static uint32_t toured;
@@ -186,31 +223,8 @@ static void tour_frame(void)
     if (tour != 1 && tour != 3 && toured != level) { host_log("TOUR stops: another level\n"); survey_tour(0); return; }
     toured = level;
     if (tour == 1) {
-        free(places); places = calloc(actors(), sizeof *places); count = stops = number = worst_us = 0; us = all = all_chip = 0; tour = 2;
-        for (uint32_t i = 0, n = actors(); places && i < n; ++i) if (actor(i) && is_a(actor(i), "PathNode")) memcpy(places[count++], GPTR(actor(i) + PLACE), 12);
-        for (uint32_t i = 0, n = actors(); places && i < n; ++i) {      /* not near the ways out: they load another level */
-            if (!actor(i) || !is_a(actor(i), "Teleporter")) continue;
-            const float *const out = (const float *)GPTR(actor(i) + PLACE);
-            for (uint32_t k = 0; k < count;) {
-                const float x = places[k][0] - out[0], y = places[k][1] - out[1], z = places[k][2] - out[2];
-                if (x * x + y * y + z * z < 1000.0f * 1000.0f) memcpy(places[k], places[--count], 12); else ++k;
-            }
-        }
-        memcpy(stop[stops++], GPTR(pawn + PLACE), 12);
-        while (stops < STOPS && count) {
-            uint32_t best = 0;
-            float most = -1;
-            for (uint32_t i = 0; i < count; ++i) {
-                float least = 1e30f;
-                for (uint32_t k = 0; k < stops; ++k) {
-                    float d = 0;
-                    for (int x = 0; x < 3; ++x) d += (places[i][x] - stop[k][x]) * (places[i][x] - stop[k][x]);
-                    if (d < least) least = d;
-                }
-                if (least > most) { most = least; best = i; }
-            }
-            memcpy(stop[stops++], places[best], 12);
-        }
+        count = stops = number = worst_us = 0; us = all = all_chip = 0; tour = 2;
+        stops = find_stops(stop, STOPS, &count);
         host_log("TOUR begins: %u places to walk, %u stops\n", (unsigned)count, (unsigned)stops);
         tour_go(stop[0], 0); longest = 0; before = host_ticks_us();
         return;
@@ -252,6 +266,65 @@ static void tour_frame(void)
     before = host_ticks_us();
 }
 
+#if defined(WORLD_TEST) && defined(__vita__)
+/* "do compare 60": at 60 places (1: only where the player stands) the player looks four ways, and each view is drawn by our renderer, by the game and by ours again, while
+ * the game pauses. What differs from the game both times, but not between ours, is ours to answer for. Views with much of it are kept in shots/compare_NNNN.bin, the
+ * game's picture and then ours, 480 x 272. The fog ends at 60 m in both, without dissolving. */
+enum { PLACES_MOST = 400, WAYS = 4, LEARN = 34, HOLD = 7, KEPT = 120 };
+static int compare;
+void survey_compare(int places) { compare = places; }
+static void pause_game(int yes)
+{
+    static uint32_t pauser, info;
+    const uint32_t controller = far_ticks_player(&level);
+    if (!pauser) { pauser = object_variable("LevelInfo", "Pauser"); info = object_variable("Controller", "PlayerReplicationInfo"); }
+    if (controller && pauser && info) MEM32(actor(0) + pauser) = yes ? MEM32(controller + info) : 0;
+}
+static void compare_frame(void)
+{
+    extern int fog_fixed, gpu_no_fade, world_test_tell_unknown;
+    static float stop[PLACES_MOST][3];
+    static uint32_t stops, number, compared_in, kept, bad;
+    if (!find_places()) return;
+    if (compare > 0) {
+        uint32_t count;
+        stops = find_stops(stop, (uint32_t)(compare < PLACES_MOST ? compare : PLACES_MOST), &count);
+        host_log("COMPARE begins: %u places of %u\n", (unsigned)stops, (unsigned)count);
+        compare = -1; number = kept = bad = 0; compared_in = level; fog_fixed = 4800; gpu_no_fade = 1;
+        phases_way(1);
+    }
+    const uint32_t step = number % (LEARN + 3 * HOLD), view = number / (LEARN + 3 * HOLD);
+    if (compared_in != level || view == stops * WAYS) {
+        host_log("COMPARE ends%s: %u views, %u with something else in them\n", compared_in != level ? ", another level" : "", (unsigned)view, (unsigned)bad);
+        if (compared_in == level) pause_game(0);
+        compare = 0; fog_fixed = gpu_no_fade = 0; phases_way(1);
+        return;
+    }
+    ++number;
+    if (!step) {
+        char text[120];
+        const float *const to = stop[view / WAYS];
+        pause_game(0); phases_way(1);
+        snprintf(text, sizeof text, "%.0f %.0f %.0f %u 0", (double)to[0], (double)to[1], (double)to[2], (unsigned)(view % WAYS * 65536 / WAYS));
+        phases_go(text);
+    }
+    if (step == LEARN) pause_game(1);
+    if (step == LEARN + HOLD - 1) gpu_keep(0);
+    if (step == LEARN + HOLD) phases_way(0);
+    if (step == LEARN + 2 * HOLD - 1) gpu_keep(1);
+    if (step == LEARN + 2 * HOLD) phases_way(1);
+    if (step == LEARN + 3 * HOLD - 2) gpu_keep(2);
+    if (step == LEARN + 3 * HOLD - 1) {
+        uint32_t box[4];
+        const float *const p = (const float *)GPTR(pawn + PLACE);
+        const uint32_t n = gpu_kept_differ(box);
+        host_log("COMPARE %u.%u: %u pixels, %u %u to %u %u, at %.0f %.0f %.0f %u\n", (unsigned)(view / WAYS), (unsigned)(view % WAYS), (unsigned)n, (unsigned)box[0], (unsigned)box[1], (unsigned)box[2], (unsigned)box[3],
+                 (double)p[0], (double)p[1], (double)p[2], (unsigned)(view % WAYS * 65536 / WAYS));
+        if (n > 60) { ++bad; world_test_tell_unknown = 1; if (kept < KEPT) { ++kept; gpu_kept_write(view); } }
+    }
+}
+#endif
+
 int survey;
 void survey_frame(void)                     /* between two frames */
 {
@@ -259,6 +332,9 @@ void survey_frame(void)                     /* between two frames */
     static uint64_t before, us[SETTINGS];
     static int going;
     if (tour) { tour_frame(); return; }
+#if defined(WORLD_TEST) && defined(__vita__)
+    if (compare) { compare_frame(); return; }
+#endif
     if (survey != going) { going = survey; number = 0; memset(us, 0, sizeof us); memset(counted, 0, sizeof counted); survey_set(0); refill(!going); before = host_ticks_us(); return; }
     if (!going) return;
     const uint64_t now = host_ticks_us();

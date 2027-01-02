@@ -17,6 +17,19 @@
 #include "hud_again.h"
 #include <stdio.h>
 
+/* What the lists of a second hold may be gone when they are written to the log: after a level change so was a kind of object, and reading its name crashed. */
+static int still_there(uint32_t object)
+{
+    const uint32_t number = MEM32(object + 4);
+    return number < MEM32(GOBJECTS + 4) && MEM32(MEM32(GOBJECTS) + 4 * number) == object;
+}
+static void name_of_noted(char out[64], uint32_t object)
+{
+    if (object && still_there(object)) object_name(out, object);
+    else snprintf(out, 64, "(gone)");
+}
+static uint32_t owner_of_noted(uint32_t object) { return object && still_there(object) ? OWNER(object) : 0; }
+
 #define FAR_MOVE 0x9822B66Du                /* ULevel::FarMoveActor(actor, x, y, z, only a test, no check, with what is attached) */
 int phases_go(const char *text)
 {
@@ -224,6 +237,10 @@ static int learns_loud;            /* loud: the game's drawing for learning is s
 #endif
 #endif
 extern int sound_heads_as_before;           /* sound_heads.c; the command `oldheads` */
+#if defined(WORLD_TEST) && defined(__vita__)
+void phases_way(int ours);
+void phases_way(int ours) { no_scene = world_on = ours; }
+#endif
 /* A line for the game's console, as "SwitchWeapon 2". */
 void phases_command(const char *command)
 {
@@ -233,6 +250,7 @@ void phases_command(const char *command)
 #ifdef WORLD_TEST
     if (!strncmp(command, "loud ", 5)) { learns_loud = atoi(command + 5); return; }
     if (!strncmp(command, "learn ", 6)) { extern int world_test_learn_every; world_test_learn_every = atoi(command + 6); return; }
+    if (!strncmp(command, "compare ", 8)) { extern void survey_compare(int); survey_compare(atoi(command + 8)); return; }     /* survey.c */
     if (!strncmp(command, "poses ", 6)) { extern int world_test_poses; world_test_poses = atoi(command + 6); return; }
 #endif
     if (!strncmp(command, "trial ", 6)) { trial = atoi(command + 6); return; }
@@ -259,6 +277,10 @@ void phases_command(const char *command)
     }
     if (!strncmp(command, "burst ", 6)) { extern int gpu_burst; gpu_burst = 1; return; }      /* gxm.c */
     if (!strncmp(command, "gauge ", 6)) { extern void gpu_watch(int on); gpu_watch(1); gauge_left = gauge_all = atoi(command + 6); return; }
+#ifdef WORLD_TEST
+    if (!strncmp(command, "cut ", 4)) { extern int world_cuts; world_cuts = atoi(command + 4); return; }        /* world_test.c */
+#endif
+    if (!strncmp(command, "wclamp ", 7)) { extern int gpu_w_clamp; gpu_w_clamp = atoi(command + 7); host_log("COMMAND %s\n", command); return; }      /* gxm.c */
     if (!strncmp(command, "fogat ", 6)) { extern int fog_fixed; fog_fixed = atoi(command + 6); host_log("COMMAND %s\n", command); return; }      /* fog_slides.c */
     if (!strncmp(command, "clearrooms ", 11)) { extern int fog_rooms_clear; fog_rooms_clear = command[11] == '1'; host_log("COMMAND %s\n", command); return; }
     if (!strncmp(command, "keep ", 5)) {     /* one way of a trial for good: "keep tail 1" is as before */
@@ -482,8 +504,8 @@ static void script_report(uint32_t n)
         for (int i = 1; i < 1024; ++i) if (scripts[i].us > scripts[most].us) most = i;
         if (scripts[most].us / n < 60) break;
         char name[64], of[64] = "";
-        object_name(name, scripts[most].function);
-        if (OWNER(scripts[most].function)) object_name(of, OWNER(scripts[most].function));
+        name_of_noted(name, scripts[most].function);
+        if (owner_of_noted(scripts[most].function)) name_of_noted(of, owner_of_noted(scripts[most].function));
         host_log("  script %s.%s %u us, %.1f calls\n", of, name, (unsigned)(scripts[most].us / n), (double)scripts[most].calls / n);
         scripts[most].us = 0;
     }
@@ -563,13 +585,13 @@ static void frame_report(void)
 {
     for (int i = 0; on && i < 96; ++i) if (line[i].us >= 15000) {
         char who[64] = "none", of[64] = "";
-        if (line[i].from) { object_name(who, line[i].from); if (OWNER(line[i].from)) object_name(of, OWNER(line[i].from)); }
+        if (line[i].from) { name_of_noted(who, line[i].from); if (owner_of_noted(line[i].from)) name_of_noted(of, owner_of_noted(line[i].from)); }
         host_log("  LINES %s.%s flags %X, %s: %u calls, %u us each, at most %u, length %u\n", of, who, (unsigned)line[i].flags, line[i].wide ? "wide" : "thin", (unsigned)line[i].calls,
                  (unsigned)(line[i].us / line[i].calls), (unsigned)line[i].most, (unsigned)(line[i].length / line[i].calls));
     }
     memset(line, 0, sizeof line);
     for (int i = 0; on && i < 64; ++i) if (near[i].us >= 5000)
-        { char who[64] = "none"; if (near[i].from) object_name(who, near[i].from); host_log("  NEAR radius %.0f for %s: %u calls, %u us each, about %u cells, %u found\n", (double)near[i].radius, who, (unsigned)near[i].calls,
+        { char who[64] = "none"; if (near[i].from) name_of_noted(who, near[i].from); host_log("  NEAR radius %.0f for %s: %u calls, %u us each, about %u cells, %u found\n", (double)near[i].radius, who, (unsigned)near[i].calls,
                  (unsigned)(near[i].us / near[i].calls), (unsigned)near[i].cells, (unsigned)(near[i].found / near[i].calls)); }
     memset(near, 0, sizeof near);
     host_log("FRAMES under 50 ms %u, 60 %u, 70 %u, 85 %u, 100 %u, 130 %u, 200 %u, longer %u\n", (unsigned)spread[0], (unsigned)spread[1], (unsigned)spread[2], (unsigned)spread[3], (unsigned)spread[4],
@@ -581,8 +603,8 @@ static void frame_report(void)
             if (f->itself[r][i] >= 2000) host_log("  s %-7s %-26s %7u %5u\n", root_names[r], names[i], (unsigned)f->itself[r][i], (unsigned)f->calls[r][i]);
         for (int i = 0; i < f->scripts; ++i) if (f->script[i].us >= 2000) {
             char name[64], of[64] = "";
-            object_name(name, f->script[i].function);
-            if (OWNER(f->script[i].function)) object_name(of, OWNER(f->script[i].function));
+            name_of_noted(name, f->script[i].function);
+            if (owner_of_noted(f->script[i].function)) name_of_noted(of, owner_of_noted(f->script[i].function));
             host_log("  s script %s.%s %u us, %u calls\n", of, name, (unsigned)f->script[i].us, (unsigned)f->script[i].calls);
         }
     }
@@ -616,8 +638,8 @@ static int is_death(uint32_t function)
     const uint32_t at = (function * 0x9E3779B1u) >> 24;
     if (known[at].function != function || known[at].loads != host_level_loads) {
         char name[64], of[64] = "";
-        object_name(name, function);
-        if (OWNER(function)) object_name(of, OWNER(function));
+        name_of_noted(name, function);
+        if (owner_of_noted(function)) name_of_noted(of, owner_of_noted(function));
         known[at].function = function; known[at].loads = host_level_loads; known[at].is = !strcmp(name, "Died") && !strcmp(of, "P2Pawn");
     }
     return known[at].is;
@@ -629,8 +651,8 @@ static int is_shot(uint32_t function)
     const uint32_t at = (function * 0x9E3779B1u) >> 24;
     if (known[at].function != function || known[at].loads != host_level_loads) {
         char name[64], of[64] = "";
-        object_name(name, function);
-        if (OWNER(function)) object_name(of, OWNER(function));
+        name_of_noted(name, function);
+        if (owner_of_noted(function)) name_of_noted(of, owner_of_noted(function));
         known[at].function = function; known[at].loads = host_level_loads; known[at].is = !strcmp(name, "Fire") && !strcmp(of, "DudePlayer") ? 1 : !strcmp(name, "PostRender") && !strcmp(of, "AWWrapHUD") ? 2 : 0;
     }
     return known[at].is == (hud_tree ? 2 : 1);
@@ -648,7 +670,7 @@ static void shot_tell(int up, int deep)
         if (worst_shot[i].up != up || worst_shot[i].us < 400) continue;
         char name[64], of[64] = "";
         if (worst_shot[i].what < PARTS) snprintf(name, sizeof name, "[%s]", names[worst_shot[i].what]);
-        else { object_name(name, worst_shot[i].what); if (OWNER(worst_shot[i].what)) object_name(of, OWNER(worst_shot[i].what)); }
+        else { name_of_noted(name, worst_shot[i].what); if (owner_of_noted(worst_shot[i].what)) name_of_noted(of, owner_of_noted(worst_shot[i].what)); }
         host_log("SHOT %*s%s.%s %u us, %u calls\n", deep, "", of, name, (unsigned)worst_shot[i].us, (unsigned)worst_shot[i].calls);
         if (deep < 40) shot_tell(i, deep + 1);
     }
@@ -683,7 +705,7 @@ static void hud_tell(int up, int deep)
         if (shot[i].up != up || shot[i].us / shots < 25) continue;
         char name[64], of[64] = "";
         if (shot[i].what < PARTS) snprintf(name, sizeof name, "[%s]", names[shot[i].what]);
-        else { object_name(name, shot[i].what); if (OWNER(shot[i].what)) object_name(of, OWNER(shot[i].what)); }
+        else { name_of_noted(name, shot[i].what); if (owner_of_noted(shot[i].what)) name_of_noted(of, owner_of_noted(shot[i].what)); }
         host_log("HUD %*s%s.%s %u us, %.1f calls\n", deep, "", of, name, (unsigned)(shot[i].us / shots), (double)shot[i].calls / shots);
         if (deep < 40) hud_tell(i, deep + 1);
     }
@@ -854,7 +876,7 @@ static void movers_report(uint32_t n)
         for (int i = 1; i < MOVERS; ++i) if (movers[i].us > movers[best].us) best = i;
         if (movers[best].us / n < 20) break;
         char name[64];
-        object_name(name, movers[best].class);
+        name_of_noted(name, movers[best].class);
         host_log("  MOVED %s: %u us a frame, %u of them for rooms; %u times in %u frames, at most %u us\n", name, (unsigned)(movers[best].us / n),
                  (unsigned)(movers[best].rooms_us / n), (unsigned)movers[best].times, (unsigned)n, (unsigned)movers[best].most);
         movers[best].us = 0;
@@ -919,7 +941,7 @@ static void run(int part, recomp_func_t original)
         second_core_wait();
         world_test_learnt();
         world_test_draw_over(no_scene && world_on);
-        if (no_scene && world_on && camera.projection[0] != 0) world_test_go(&camera);
+        if (no_scene && world_on && camera.projection[0] != 0 && !world_test_mirror()) world_test_go(&camera);
         return;
     }
 #endif
@@ -932,7 +954,7 @@ static void run(int part, recomp_func_t original)
         if (!world_test_ready()) { original(); return; }
         if (main_scene) {
             if (!scene_done) copy_for_world(ARG(0));
-            learns = world_test_learning();
+            learns = world_test_learning() || (world_test_mirror() && !world_test_inside());
         }
         if (learns) {
             extern uint32_t scene_smallest;             /* scene_walk.c: specks are left out, and could never be learnt */

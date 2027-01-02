@@ -815,6 +815,7 @@ static SceGxmBlendFactor factor(uint32_t f, int opaque_target, int alpha)
     default: return SCE_GXM_BLEND_FACTOR_ONE;
     }
 }
+int gpu_w_clamp;                            /* a test, "do wclamp 1": as the chip's library has it, with a smallest w */
 int gpu_no_fade;                            /* a test */
 #ifdef PHASES
 int gpu_tell_draws;                         /* 2: at the next picture, 1: in this one; the command `draws` */
@@ -1025,6 +1026,9 @@ static int begin_scene(const d3d_state *s)
     sceGxmSetViewportEnable(context, SCE_GXM_VIEWPORT_ENABLED);
     sceGxmSetRegionClip(context, SCE_GXM_REGION_CLIP_NONE, 0, 0, t->width * part / 8 - 1, t->height * part / 8 - 1);
     sceGxmSetTwoSidedEnable(context, SCE_GXM_TWO_SIDED_DISABLED);
+    /* The library starts with a smallest w, to which the chip raises that of corners behind the eye. Large triangles of ceilings and floors that reach past
+     * the eye then lost a wedge. Without it the chip cuts them rightly. */
+    sceGxmSetWClampEnable(context, gpu_w_clamp ? SCE_GXM_WCLAMP_MODE_ENABLED : SCE_GXM_WCLAMP_MODE_DISABLED);
     return 1;
 }
 
@@ -1416,6 +1420,53 @@ static void burst(const uint32_t *pixels)
     free(kept); kept = NULL; gpu_burst = 0;
     host_log("BURST written\n");
 }
+/* "do compare" (survey.c): three pictures, each second pixel each way. */
+static uint32_t *held[3];
+static int hold_next = -1;
+void gpu_keep(int which);
+uint32_t gpu_kept_differ(uint32_t box[4]);
+void gpu_kept_write(uint32_t number);
+void gpu_keep(int which) { hold_next = which; }
+static void hold(const uint32_t *pixels)
+{
+    static uint32_t line[SCREEN_WIDTH];
+    uint32_t *to = held[hold_next] ? held[hold_next] : (held[hold_next] = malloc(4 * ACROSS * DOWN));
+    hold_next = -1;
+    if (!to) { host_log("COMPARE no memory\n"); return; }
+    for (uint32_t y = 0; y < DOWN; ++y) { memcpy(line, pixels + 2 * y * STRIDE, sizeof line); for (uint32_t x = 0; x < ACROSS; ++x) *to++ = line[2 * x]; }
+}
+static uint32_t apart(uint32_t a, uint32_t b)
+{
+    uint32_t most = 0;
+    for (int i = 0; i < 24; i += 8) { const int d = (int)(a >> i & 255) - (int)(b >> i & 255); const uint32_t n = (uint32_t)(d < 0 ? -d : d); if (n > most) most = n; }
+    return most;
+}
+/* Pixels in which 1 differs from 0 and from 2, and those two do not differ. */
+uint32_t gpu_kept_differ(uint32_t box[4])
+{
+    uint32_t n = 0;
+    box[0] = ACROSS; box[1] = DOWN; box[2] = box[3] = 0;
+    if (!held[0] || !held[1] || !held[2]) return 0;
+    for (uint32_t i = 0; i < ACROSS * DOWN; ++i) {
+        if (apart(held[1][i], held[0][i]) <= 32 || apart(held[1][i], held[2][i]) <= 32 || apart(held[0][i], held[2][i]) > 12) continue;
+        const uint32_t x = i % ACROSS, y = i / ACROSS;
+        ++n;
+        if (x < box[0]) box[0] = x;
+        if (y < box[1]) box[1] = y;
+        if (x > box[2]) box[2] = x;
+        if (y > box[3]) box[3] = y;
+    }
+    return n;
+}
+void gpu_kept_write(uint32_t number)
+{
+    char name[100];
+    snprintf(name, sizeof name, FOLDER "shots/compare_%04u.bin", (unsigned)number);
+    sceIoMkdir(FOLDER "shots", 0777);
+    SceUID file = sceIoOpen(name, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (file < 0) return;
+    sceIoWrite(file, held[1], 4 * ACROSS * DOWN); sceIoWrite(file, held[0], 4 * ACROSS * DOWN); sceIoClose(file);
+}
 #endif
 
 /* The game's menu is 1024 x 768 whatever the screen is: such a picture goes to the screen scaled, with its own proportions. */
@@ -1497,6 +1548,7 @@ static void gpu_present_untimed(const d3d_surface *surface)
         if (gpu_picture_wanted || frame == 60 || frame == 600) { scene_wait(scene - 1); save_picture(screen[back]); gpu_picture_wanted = 0; }
 #ifdef PHASES
         if (gpu_tell_draws) { --gpu_tell_draws; told_draws = 0; }
+        if (hold_next >= 0) hold(screen[(back + 1) % SCREENS]);
         if (gpu_burst) burst(screen[(back + 1) % SCREENS]);      /* the oldest one, long finished: waiting for the chip here would hide what comes from its being late */
 #endif
         CHECK(sceGxmPadHeartbeat(&screen_surface[back], screen_sync[back]));

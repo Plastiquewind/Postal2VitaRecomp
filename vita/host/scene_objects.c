@@ -67,6 +67,13 @@ static int look(uint32_t scene)
     return 1;
 }
 
+/* Our renderer notes the level as it is seen from all distances (world_test.c). */
+#ifdef WORLD_TEST
+int world_test_collecting(void);
+#define EVERY_DISTANCE world_test_collecting()
+#else
+#define EVERY_DISTANCE 0
+#endif
 /* What happens to an object. ASK: something rare, only the translated code knows. */
 static inline int decide(uint32_t actor, int with_lights)
 {
@@ -89,14 +96,14 @@ static inline int decide(uint32_t actor, int with_lights)
         }
         if (wanted && now.from_player) {
             const float limit = MEMF(actor + 0x1A4);
-            if (limit != 0) {
+            if (limit != 0 && !EVERY_DISTANCE) {
                 const float x = MEMF(actor + 0xE0) - now.x, y = MEMF(actor + 0xE4) - now.y, z = MEMF(actor + 0xE8) - now.z;
                 const float distance = x * x + y * y + z * z, square = limit * limit;
                 const int farther = distance > square * 1.0001f, nearer = distance < square * 0.9999f;
                 if (farther == nearer) return ASK;          /* too close to call, or not a number */
                 wanted = limit > 0 ? nearer : farther;
             }
-            for (uint32_t i = 0; wanted && i < now.tag_count; ++i) wanted = MEM32(now.tags + 4 * i) != MEM32(actor + 0x48);
+            for (uint32_t i = 0; wanted && i < now.tag_count && !EVERY_DISTANCE; ++i) wanted = MEM32(now.tags + 4 * i) != MEM32(actor + 0x48);
         }
         if (wanted) answer = now.zone && MEM32(actor + 0xB0) ? TO_NODES : TO_DYNAMIC;
     }

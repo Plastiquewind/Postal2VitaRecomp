@@ -85,6 +85,7 @@ void __wrap_sub_98474500(void)
 #define HIDDEN 2u
 #define ACTOR_ALWAYS 0x1DCu
 #define ALWAYS 4u
+#define CULL_DISTANCE 0x1A4u
 void __wrap_sub_9845BD30(void)
 {
     const uint32_t actor = ARG(0);
@@ -92,6 +93,17 @@ void __wrap_sub_9845BD30(void)
         ANSWER(5, sub_9845BD30, 0u, 8);
         return;
     }
+#ifdef WORLD_TEST
+    /* Our renderer notes the level as it is seen from all distances (world_test.c). */
+    extern int world_test_collecting(void);
+    if (MEMF(actor + CULL_DISTANCE) != 0 && world_test_collecting()) {
+        const float kept = MEMF(actor + CULL_DISTANCE);
+        MEMF(actor + CULL_DISTANCE) = 0;
+        __real_sub_9845BD30();
+        MEMF(actor + CULL_DISTANCE) = kept;
+        return;
+    }
+#endif
     __real_sub_9845BD30();
 }
 

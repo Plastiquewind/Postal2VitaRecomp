@@ -51,7 +51,7 @@ if os.environ.get("P2_WORLD"):              # with P2_PHASES: vita/host/world_te
     PHASES_FLAGS.append("-DWORLD_TEST")
     if os.environ["P2_WORLD"] == "2":       # our renderer draws from the start, without the command "do noscene 2": for playing
         PHASES_FLAGS.append("-DWORLD_ON")
-    WORLD = ("sub_98B84B40", "sub_98B88A40", "sub_98417890", "sub_9847F3B0", "sub_984D7340")
+    WORLD = ("sub_98B84B40", "sub_98B88A40", "sub_98417890", "sub_9847F3B0", "sub_984D7340", "sub_983AF030")
 else:
     WORLD = ()
 # P2_TRIAL=renderer or game: the old and new ways of the renderer, or of the game's own clock readings, take turns, with their times

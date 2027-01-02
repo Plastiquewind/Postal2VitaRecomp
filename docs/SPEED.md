@@ -1531,3 +1531,64 @@ Not measured: a fight with many people (officers could not be added, the names o
 The setting `bUseProjectors=False` is written to the section `Engine.Projectors`, but the class is called `Projector`, so it most likely has no effect.
 
 Not measured on the console: what the corrected light costs. The log line `WORLD lamps on people` counts the questions about walls.
+
+### Pictures compared in many places (2 January 2027)
+
+`do compare N` (`survey.c`) goes to N places of a level, looks in four directions, pauses the game and has the same view drawn by both renderers. A view counts as different when more than 60 of its 130560 pixels are.
+It finds only what the two show differently: a hole that the graphics chip makes in both is not found.
+
+| Level, views | Before | Later |
+| --- | --- | --- |
+| `suburbs-3`, 880 | 79 differ | 24 differ |
+| `EastMall`, 440 | 58 differ | 45 differ |
+| `Police`, 440 | 12 differ | 1 differs |
+| `suburbs-1`, 440 | 15 differ | 7 differ |
+| `suburbs-3`, 440 | not comparable with the row above: other places | 13 differ |
+| `Estates`, 440 | 57 differ | 34 differ |
+| `suburbs-2`, 440 | 7 differ | |
+| `parcelcenter`, 440 | 24 differ | 20 differ |
+| `Church`, 440 | 40 differ | 24 differ |
+| `Junkyard`, 257: the player is crushed at place 64 | 218 differ | 26 differ |
+| `Napalm`, 440 | 15 differ, before the moving textures were fixed | |
+
+What was wrong, and what was done:
+
+- **Triangles beside the eye were missing**, in ceilings, floors and a roof. The chip drops those whose projected corners all lie past one side although one is behind the eye, and its setting for the smallest w cut wedges out.
+  The setting is off, and `draw_cut` cuts such triangles and draws them again. In a heavy view of a roof this costs about 1.2 ms a frame of the renderer's core (7.3 against 6.1 ms, taking turns). What it does to the frame rate was not measured.
+- **People and objects stayed invisible for a long time.** A model is learnt when the game draws it once. Tries were used up while walls were between; now only tries in plain sight count.
+- **Lists were too short**: 256 people, 384 objects in a picture. A shop of `EastMall` has more objects, and boxes and panes were missing. There are 1024 of each now, and only objects that the camera sees are written down:
+  this took up to 8.4 ms a frame in that shop, and at most 3.6 ms in the check after it. The log says `WORLD FULL` when a list is full.
+- **Textures with six sides** were looked for in the wrong field, so that the lamps on barriers were invisible.
+- **Mirrors**: while one is in view, the game draws the whole picture, at its own speed.
+- **Objects in no room** of the level are never drawn by the game. Ours drew a black facade before the sky of `EastMall`.
+- **A fixed object in the very place of a movable one** got its light: the foot of a rack with clothes. The light around now tells them apart.
+- Windows to the sky that share a section with other walls are taken out triangle by triangle.
+
+- **The ground ran through a cellar** of `suburbs-1` as brown planks. The game draws it only when its zone is seen; now ours goes through the ways between zones as well.
+- **A grey plate in a window** of the police station: the surface with which the game marks a mirror.
+- **Belts of officers were missing**: belt and badge hang on one bone and have the same matrix, so the belt got the shape of the badge. The number of vertices now tells whose piece it is.
+- **Curtains lay behind the glass of their windows**: what lets something through is now drawn as in the game, the farthest first, by the middle of each object.
+- **A long wall and a pole of `Estates` were missing.** They had not been drawn in the picture that shows the whole level, and were to be learnt once the place of the object came into view. That place may be far outside
+  the picture while the wall is in it; now the ball around the object counts.
+- **Explosions and fires did not light people and objects.** Checked on the PC with a lamp on the player: people and fixed objects then look exactly as in the game. Walls still get no light from them.
+- **Pools of something thick were black** in `Church`: ours has the game draw them, but gave it no lamps. On the PC 174 pixels of the view differ now, 85962 before.
+- **Slivers of wall beside some doors were missing.** They reach a little into the way between two zones, which is never drawn, and were taken out with it. A triangle whose corners are all corners of a wall that is drawn now stays.
+- **Short effects could be found late.** New objects were looked for only behind the old end of the game's list. When the game had closed the gaps in it in the same frame, they were found up to 1.5 seconds later.
+  Found by reading the code. Trails of bullets still differ in some views of `parcelcenter`, in both directions; that is not explained.
+- **Simple stand-ins were drawn close up.** `Junkyard` has two objects in the place of each pile of tires: one of 828 triangles with a `CullDistance` of 3000, drawn only nearer than that, and one of 80 with -3000,
+  drawn only farther away. Ours had noted the whole level as seen from one place, and with it whichever of the two belonged there. Now the game leaves out neither while the level is noted, and ours chooses in each
+  picture. Three views that differed in 132,000 to 231,000 of 518,400 pixels on the PC now differ in none or one.
+  A zone may also name tags of objects that are not drawn from inside it. Ours now does the same, but the levels looked at name none, so this is not tested.
+- **Half of a bridge in `Church` was missing.** Ours had tried to learn it twelve times from places where the game did not draw it, and then waited for a long time. After those, each place 6 m from the last try is now
+  worth another one.
+- **A triangle was cut out of the clouds** in `Junkyard`. The glow of the sun writes its depth, and ours drew it before the clouds behind it, in the order that was right for the place from where the level was noted.
+  The see-through walls of the sky are now sorted for the sky's own eye. 3,001 pixels of a view differed on the PC, now none.
+- **Textures stood still that should move**, as the waterfall of `Napalm` and others in `EastMall`. Ours looked for the materials that move them before those of the level were loaded, followed only one layer of each look, and
+  did not know materials around other ones. 9,485 pixels of a view of the waterfall differed on the PC, now none. In `Napalm` and `EastMall` the source of every moving texture is found.
+- **The measuring build crashed when a level changed**: a report read the names of objects that were gone. It is the build with phases, which is also the one that is played with at the moment.
+
+Differences that stay, and why: the red haze when the player is hurt, which fades between the two pictures; noise on television sets; far trees, hills and roofs that only ours shows; holes that only the game's picture has; smoke, fire and paint on walls behind glass and wire fences, as ours
+draws them after everything else; and the frames of some shop doors, which the game draws over glass that is nearer.
+
+The facade and the rack are right on the console too (0 pixels differ). An invisible wall that was seen in a house beside the trailer fits the first cause, but the spot itself was not found.
+Not explained: a face that is darker in ours in one view, and glasses that only ours shows on one man.
