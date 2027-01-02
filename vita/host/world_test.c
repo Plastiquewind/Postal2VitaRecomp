@@ -458,6 +458,14 @@ void world_test_draw(const d3d_state *s, const d3d_draw *d)
     p->indices = sent ? &own_indices : s->indices; p->mark = mark; p->primitive = d->primitive; p->count = d->count; p->first = sent ? own_used / 2 : d->first;
     if (sent) own_used += 2 * corners;
     p->low = d->low; p->used = d->used; p->base = s->base_vertex; p->look = k; p->run = run_number; p->pass = pass; p->solid = solid; p->section = pieces;
+    /* A layer of the ground covers only the triangles where it can be seen, so it is not found above as another pass over the same ones. Its vertices tell what it lies on.
+     * As something see-through of its own it was sorted by distance, and the gravel of a pond in ElephantPreserve came over the water. */
+    if (sent && s->stream[0].stride != WALL_STRIDE && l->render[RS_ALPHABLEND] && !l->render[RS_ZWRITE]) for (uint32_t i = pieces; i--;) {
+        const piece *const under = &all->piece[i];
+        if (under->indices != &own_indices || under->stream[0] != p->stream[0] || under->base != p->base) continue;
+        p->pass = under->pass + 1; p->solid = under->solid;
+        break;
+    }
     uint32_t q = places;
     while (q && memcmp(all->world[q - 1], s->world, 64)) --q;
     if (!q) {
@@ -853,9 +861,21 @@ static int in_seen_zone(uint32_t a, uint32_t model, const world_camera *c, const
     }
     return 0;
 }
+/* Grass and other small things that a ground's layers strew over it. */
+#define STREWN_LAYERS 0x1180u               /* ATerrainInfo: how many layers of such things */
+static uint32_t strewn[16], strewn_zone[16], strewn_number[16], strewns;
 static void grounds_find(uint32_t level)
 {
     const uint32_t region = object_variable("Actor", "Region"), list = MEM32(level + 0x2C), count = MEM32(level + 0x30);
+    for (uint32_t i = strewns = 0; i < count && strewns < 16; ++i) {
+        const uint32_t a = MEM32(list + 4 * i);
+        char kind[64];
+        if (!a) continue;
+        object_name(kind, MEM32(a + 0x24));
+        if (strcmp(kind, "TerrainInfo") || (int32_t)MEM32(a + STREWN_LAYERS) <= 0) continue;
+        strewn[strewns] = a; strewn_number[strewns] = MEM32(a + 4); strewn_zone[strewns++] = MEM8(a + region + 8);
+    }
+    if (strewns) host_log("WORLD %u grounds have grass or the like\n", (unsigned)strewns);
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t a = MEM32(list + 4 * i);
         char kind[64];
@@ -1890,6 +1910,7 @@ static void read_asked(void)
 static uint32_t people_near, people_posed, people_worn, people_frames, people_late;
 static uint64_t people_time, pose_time;
 static void puff_add(uint32_t a);
+static void puff_hung(uint32_t a);
 static void person_show(uint32_t a, uint32_t scene, const world_camera *c, int deep)
 {
     static float matrix[16];
@@ -1957,6 +1978,7 @@ static void person_show(uint32_t a, uint32_t scene, const world_camera *c, int d
         if (!guest_call(HANG, 2, (uint32_t[]){a, w}, 1)) continue;
         ++people_worn;
         if (MEM8(w + DRAWN_AS) == 2 && MEM32(w + MESH)) { person_show(w, scene, c, deep + 1); continue; }
+        puff_hung(w);
         if (MEM8(w + DRAWN_AS) != 8 || !MEM32(w + STATIC_MESH)) continue;
         uint32_t t = 0;
         while (t < things && thing[t].actor != w) ++t;
@@ -2357,7 +2379,7 @@ static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
 #define OBJECT_DRAW 0x9822113Bu             /* FDynamicActor.(scene, lights, renderer) */
 #define SET_TRANSFORM 0x38u                 /* methods of the renderer: (which, matrix) */
 #define SET_CULLING 0x1Cu
-static struct { uint32_t actor, number; } puff[PUFFS];
+static struct { uint32_t actor, number, hung; } puff[PUFFS];       /* hung: the frame in which it was last put at the bone that holds it */
 static int is_puff(uint32_t a) { const uint32_t as = MEM8(a + DRAWN_AS); return as == PARTICLES || as == SPRITE || as == FLUID; }
 static int is_flag(uint32_t a) { return MEM8(a + DRAWN_AS) == 2 && MEM32(a + MESH); }        /* only those come here that person_show sends */
 static void puff_new(uint32_t a)
@@ -2371,7 +2393,14 @@ static void puff_add(uint32_t a)
     if (puffs == PUFFS && full(4, "smoke")) return;
     const uint32_t number = MEM32(a + 4);
     for (uint32_t i = 0; i < puffs; ++i) if (puff[i].number == number) { puff[i].actor = a; return; }
-    puff[puffs].actor = a; puff[puffs++].number = number;
+    puff[puffs].actor = a; puff[puffs].hung = 0; puff[puffs++].number = number;
+}
+/* Smoke or fire that hangs on a bone, as the flames of the burning cows in Bridge: the game draws it with the one who carries it, and refuses it anywhere else. */
+static void puff_hung(uint32_t a)
+{
+    if (!is_puff(a)) return;
+    puff_add(a);
+    for (uint32_t i = 0; i < puffs; ++i) if (puff[i].actor == a) { puff[i].hung = frame_number; return; }
 }
 /* The glow around lamps. While the game walks through a scene it puts lamps in view on a list (98475A8B); at the end of the scene one function asks which of them the
  * eye sees, lets the glows come and go softly, and draws them. Here the list is filled from the lamps of the level that have a glow. */
@@ -2691,7 +2720,8 @@ static uint32_t smoke_find(uint32_t scene, const world_camera *c)
         if (puff[i].number >= last || MEM32(objects + 4 * puff[i].number) != a || MEM32(a + of.gone) & of.gone_bit) { puff[i--] = puff[--puffs]; continue; }
         if (MEM32(a + of.hidden) & of.hidden_bit || (!is_puff(a) && !is_flag(a))) continue;
         g_ecx = scene;
-        if (!guest_call(method(scene, FILTER), 1, &a, 1)) continue;
+        if (MEM32(a + BASE) && MEM32(a + ON_BONE)) { if (!puff[i].hung || frame_number - puff[i].hung > 1) continue; }
+        else if (!guest_call(method(scene, FILTER), 1, &a, 1)) continue;
         g_ecx = ADDRESS(record[n]);
         guest_call(DRAWN_ACTOR, 1, &a, 1);
         const float *ball = (const float *)(const void *)&record[n][0x64 / 4];
@@ -2733,6 +2763,40 @@ void world_test_tell_puffs(void)
         host_log("PUFF %s %u type %u at %.0f %.0f %.0f, %u rooms\n", name, (unsigned)MEM32(a + 4), MEM8(a + DRAWN_AS), (double)MEMF(a + PLACE), (double)MEMF(a + PLACE + 4), (double)MEMF(a + PLACE + 8), (unsigned)MEM32(a + 0xB0));
     }
 }
+/* The game's own code draws what is strewn over the ground (ATerrainInfo::RenderDecorations). It asks an object, by the third method in its
+ * table, whether the box of a part of the ground is in view. */
+#define STREWN_DRAW 0x98229511u
+static const world_camera *strewn_camera;
+WINAPI_(world_box_in_view, 7)
+{
+    const float *const v = strewn_camera->view, a = strewn_camera->projection[0], b = strewn_camera->projection[5];
+    const float low[3] = {MEMF(g_esp + 4), MEMF(g_esp + 8), MEMF(g_esp + 12)}, high[3] = {MEMF(g_esp + 16), MEMF(g_esp + 20), MEMF(g_esp + 24)};
+    const float end = strewn_camera->fog.end > 0 ? strewn_camera->fog.end : 65536;
+    uint32_t out = 63;                      /* the sides of the view that all corners are beyond */
+    for (uint32_t k = 0; k < 8; ++k) {
+        const float x = k & 1 ? high[0] : low[0], y = k & 2 ? high[1] : low[1], z = k & 4 ? high[2] : low[2];
+        const float sx = (x * v[0] + y * v[4] + z * v[8] + v[12]) * a, sy = (x * v[1] + y * v[5] + z * v[9] + v[13]) * b, d = x * v[2] + y * v[6] + z * v[10] + v[14];
+        out &= (uint32_t)(sx < -d) | (uint32_t)(sx > d) << 1 | (uint32_t)(sy < -d) << 2 | (uint32_t)(sy > d) << 3 | (uint32_t)(d < 0) << 4 | (uint32_t)(d > end) << 5;
+    }
+    return !out;
+}
+static void strewn_show(uint32_t scene, uint32_t to, const world_camera *c)
+{
+    static uint32_t table[3], object;
+    const uint32_t objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4), known = strewns ? (uint32_t)zones_look(c) : 0, asked[3] = {scene, to, ADDRESS(&object)};
+    int there;
+    if (!object) { table[2] = host_import_address("world", "world_box_in_view", &there); object = ADDRESS(table); }
+    strewn_camera = c;
+    for (uint32_t i = 0; i < strewns; ++i) {
+        const uint32_t a = strewn[i], turned = 0.0f > MEMF(scene + 0x1B4);
+        if (strewn_number[i] >= last || MEM32(objects + 4 * strewn_number[i]) != a || MEM32(a + of.gone) & of.gone_bit) continue;
+        if (known && strewn_zone[i] && strewn_zone[i] < ZONES_MOST && !zone_seen[strewn_zone[i]]) continue;
+        g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
+        g_ecx = to; guest_call(MEM32(MEM32(to) + SET_CULLING), 1, &turned, 1);
+        g_ecx = a; guest_call(STREWN_DRAW, 3, asked, 1);
+        g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
+    }
+}
 void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
 {
     static uint32_t frames, drawn, most, lamps_added;
@@ -2745,6 +2809,7 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
         g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
         camera_set(to, 1, c->view); camera_set(to, 2, c->projection);
         marks_show(scene, to, c);
+        strewn_show(scene, to, c);
         for (uint32_t i = 0; i < n; ++i) {
             const uint32_t first = let;
             while (let < holds && held[held_drawn][let].far > smoke[i].far) ++let;
@@ -2774,6 +2839,7 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
     uint32_t near = 0;
     for (uint32_t i = 0; i < puffs; ++i) near += !(MEM32(puff[i].actor + of.hidden) & of.hidden_bit);
     host_log("WORLD particles: %u known, %u not hidden, %u drawn; camera %g %g %g\n", (unsigned)puffs, (unsigned)near, (unsigned)n, (double)c->view[12], (double)c->view[13], (double)c->view[14]);
+    host_log("WORLD fog %08X from %g to %g, taken to be %08X; %u grounds with grass\n", (unsigned)c->fog.color, (double)c->fog.start, (double)c->fog.end, (unsigned)fog_color, (unsigned)strewns);
 #endif
     g_eax = eax; g_ecx = ecx; g_edx = edx;
     drawn += n; time += host_ticks_us() - began;
@@ -2872,7 +2938,31 @@ static void frame_over(void)
             for (uint32_t k = 0; k < pieces; ++k) n += all->piece[k].look == i;
             if (n > most) { most = n; fog_color = l->render[RS_FOGCOLOR]; }
         }
+        if (!most && looks) {
+            /* The level began in a place without fog, as CowPasture does: every look was noted with the fog off. Here they all get it, with the colors that the game uses:
+             * what adds light or darkens has one that changes nothing. Without fog, take_look puts it too far away to be seen. */
+            fog_color = ((const d3d_state *)(const void *)all->look[0])->render[RS_FOGCOLOR];
+            for (uint32_t i = 0; i < looks; ++i) {
+                uint32_t *const r = ((d3d_state *)(void *)all->look[i])->render;
+                const uint32_t from = r[RS_SRCBLEND], to = r[RS_DESTBLEND];
+                r[RS_FOG] = 1;
+                if (!r[RS_ALPHABLEND] || (from == 5 && to == 6)) r[RS_FOGCOLOR] = fog_color;
+                else r[RS_FOGCOLOR] = from == 9 ? 0x7F7F7F : 0;
+            }
+            host_log("WORLD the level began without fog: %u looks get it\n", (unsigned)looks);
+        }
         host_log("WORLD %u textures\n", (unsigned)textures);
+#ifndef __vita__
+        if (getenv("P2_FOG")) for (uint32_t i = 0; i < looks; ++i) {        /* a test: the fog that each look was collected with */
+            const d3d_state *l = (const d3d_state *)(const void *)all->look[i];
+            uint32_t n = 0;
+            float from, to;
+            for (uint32_t k = 0; k < pieces; ++k) n += all->piece[k].look == i;
+            memcpy(&from, &l->render[RS_FOGSTART], 4); memcpy(&to, &l->render[RS_FOGEND], 4);
+            host_log("FOG on %u table %u vertex %u color %08X from %g to %g, blend %u %u %u, test %u, pieces %u\n", (unsigned)l->render[RS_FOG], (unsigned)l->render[RS_FOGTABLE], (unsigned)l->render[RS_FOGVERTEX],
+                     (unsigned)l->render[RS_FOGCOLOR], (double)from, (double)to, (unsigned)l->render[RS_ALPHABLEND], (unsigned)l->render[RS_SRCBLEND], (unsigned)l->render[RS_DESTBLEND], (unsigned)l->render[RS_ALPHATEST], (unsigned)n);
+        }
+#endif
         host_log("WORLD %u pieces with %u triangles, %u looks, %u places from %u draws in %u ms; %u KB and %u KB of indices\n", (unsigned)pieces, (unsigned)triangles, (unsigned)looks,
                  (unsigned)places, (unsigned)draws, (unsigned)(collecting / 1000), (unsigned)(sizeof *all >> 10), (unsigned)(own_used >> 10));
         host_log("WORLD left out: %u without buffers, %u changing, %u seen before, %u without room\n", (unsigned)left_out[0], (unsigned)left_out[1], (unsigned)left_out[2], (unsigned)left_out[3]);
@@ -2901,7 +2991,7 @@ void world_test_forget(void)
     for (uint32_t i = fixed_pieces; all && i < pieces; ++i) if (all->piece[i].copied) { gpu_buffer_free(all->piece[i].indices); free(all->piece[i].indices); }
     for (uint32_t i = 0; i < shapes; ++i) gpu_buffer_free(&shape[i].indices);
     memset(shape, 0, sizeof shape);
-    walls_marked = actors_marked = grounds_marked = 0;
+    walls_marked = actors_marked = grounds_marked = strewns = 0;
     if (all) memset(all, 0, sizeof *all);
     told_full = 0;
     pieces = looks = fixed_pieces = places = lits = own_used = draws = ready = laid_count = split = 0;
@@ -3012,8 +3102,8 @@ static int take_look(d3d_state *s, uint32_t look, const float *v, const float *p
     memcpy(s->projection, projection, 64);
     with_camera(s, v);
     for (int stage = 0; stage < D3D_STAGES; ++stage) if (look_move[look][stage]) memcpy(s->texture_matrix[stage], moves[look_move[look][stage] - 1].now, 64);
-    /* What adds light or darkens has a fog color of its own, which changes nothing. */
-    if (s->render[RS_FOGCOLOR] == fog_color) s->render[RS_FOGCOLOR] = fog->color;
+    /* What adds light or darkens has a fog color of its own, which changes nothing; black, which may be the level's as well. */
+    if (s->render[RS_FOGCOLOR] == fog_color && (fog_color || !s->render[RS_ALPHABLEND] || (s->render[RS_SRCBLEND] == 5 && s->render[RS_DESTBLEND] == 6))) s->render[RS_FOGCOLOR] = fog->color;
     s->render[RS_FOGSTART] = bits_of(fog->end > 0 ? fog->start : 1e6f);
     s->render[RS_FOGEND] = bits_of(fog->end > 0 ? fog->end : 2e6f);
     s->target = whole->target; s->depth = whole->depth; s->viewport = whole->viewport;
@@ -3374,7 +3464,8 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
         if (range_of[i] && (left_out_here(range[range_of[i] - 1].tag, seen_from) || out_of_range(range[range_of[i] - 1].at, range[range_of[i] - 1].cull, seen_from))) continue;
         const float x = all->ball[0][i], y = all->ball[1][i], z = all->ball[2][i], r = all->ball[3][i];
         const float depth = x * v[2] + y * v[6] + z * v[10] + v[14];
-        if (depth < -r || r > FAR_AWAY || (all->ball[7][i] == NO_BOX && depth > end + r)) continue;
+        /* Behind the end of the fog a wall has the color of the fog. It may hide a sky of another color, as in Bridge, where a brown strip stood in the grey without it. */
+        if (depth < -r || r > FAR_AWAY || (!seen_from->sky && all->ball[7][i] == NO_BOX && depth > end + r)) continue;
         const float side = fabsf(x * v[0] + y * v[4] + z * v[8] + v[12]), up = fabsf(x * v[1] + y * v[5] + z * v[9] + v[13]);
         if (side * a - depth > r * la || up * b - depth > r * lb) continue;
         if (no_ground && !only && all->piece[i].indices == &own_indices && all->ball[7][i] != NO_BOX) {

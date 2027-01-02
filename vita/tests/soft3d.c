@@ -29,6 +29,14 @@ static uint32_t stages_of(const d3d_state *s)
 
 static void note_kind(const d3d_state *s, uint32_t triangles)
 {
+    static uint32_t seen[64][4], seens;     /* P2_FOG: the fog color that goes with each way of blending */
+    const uint32_t *const r = s->render, blend = r[RS_ALPHABLEND] ? r[RS_SRCBLEND] << 8 | r[RS_DESTBLEND] : 0;
+    uint32_t known = 0;
+    while (known < seens && (seen[known][0] != blend || seen[known][1] != r[RS_FOG] || seen[known][2] != r[RS_FOGCOLOR])) ++known;
+    if (known == seens && seens < 64 && getenv("P2_FOG")) {
+        ++seens; seen[known][0] = blend; seen[known][1] = r[RS_FOG]; seen[known][2] = r[RS_FOGCOLOR];
+        host_log("FOG KIND blend %u %u fog %u color %08X\n", (unsigned)(blend >> 8), (unsigned)(blend & 255), (unsigned)r[RS_FOG], (unsigned)r[RS_FOGCOLOR]);
+    }
     char text[420];
     int at = snprintf(text, sizeof text, "%s%s%s%s%s", s->layout.transformed ? "screen " : "", s->render[RS_LIGHTING] && !s->layout.transformed ? "lit " : "",
                       s->render[RS_ALPHATEST] ? "alphatest " : "", s->render[RS_FOG] ? (s->render[RS_FOGTABLE] ? "pixelfog " : "vertexfog ") : "",
@@ -666,6 +674,11 @@ static void pixel(const target *g, int x, int y, const float *f, const float *dx
         for (int i = 0; i < 3; ++i) c[i] = c[i] * k + g->fog[i] * (1 - k);
     }
     check_pixel(&v, samplers, c);
+    static int px = -2, py;                 /* P2_PIXEL="X,Y": what is drawn at this pixel, in its order */
+    if (px == -2 && (!getenv("P2_PIXEL") || sscanf(getenv("P2_PIXEL"), "%d,%d", &px, &py) != 2)) px = -1;
+    if (x == px && y == py) host_log("PIXEL depth %.1f color %.3f %.3f %.3f alpha %.3f, blend %u %u %u, writes %u, lighting %u, stages %u, textures %p %p %p, second %.3f %.3f %.3f\n", (double)(1 / f[3]), (double)c[0], (double)c[1],
+        (double)c[2], (double)c[3], (unsigned)r[RS_ALPHABLEND], (unsigned)r[RS_SRCBLEND], (unsigned)r[RS_DESTBLEND], (unsigned)r[RS_ZWRITE], (unsigned)r[RS_LIGHTING], (unsigned)g->stages, (const void *)g->s->texture[0],
+        (const void *)g->s->texture[1], (const void *)g->s->texture[2], (double)r[RS_FACTOR], (double)g->fog[0], (double)v.color[0][3]);
     write_pixel(g, x, y, c);
 }
 
