@@ -2559,10 +2559,8 @@ static void marks_on_things(uint32_t scene, uint32_t to, const world_camera *c, 
         const uint32_t mesh = MEM32(a + STATIC_MESH);
         if (MEM32(a + of.hidden) & of.hidden_bit || actor_out_of_range(a, c)) continue;
         if (MEM8(a + DRAWN_AS) != 8 || !mesh) { ++*people; continue; }
-        g_ecx = a;
-        const uint32_t owner = guest_call(method(a, MARKS_OWNER), 0, NULL, 1);
 #ifndef __vita__
-        if (getenv("P2_WHO")) { char of_what[64]; object_name(of_what, mesh); host_log("NOTES on %s %u at %.0f %.0f %.0f: %u, those of %u count, which has %u\n", of_what, (unsigned)actor_marked[i].number, (double)MEMF(a + PLACE), (double)MEMF(a + PLACE + 4), (double)MEMF(a + PLACE + 8), (unsigned)MEM32(a + ACTOR_MARKS + 4), owner ? (unsigned)MEM32(owner + 4) : 0, owner ? (unsigned)MEM32(owner + ACTOR_MARKS + 4) : 0); }
+        if (getenv("P2_WHO")) { g_ecx = a; const uint32_t owner = guest_call(method(a, MARKS_OWNER), 0, NULL, 1); char of_what[64]; object_name(of_what, mesh); host_log("NOTES on %s %u at %.0f %.0f %.0f: %u, those of %u count, which has %u\n", of_what, (unsigned)actor_marked[i].number, (double)MEMF(a + PLACE), (double)MEMF(a + PLACE + 4), (double)MEMF(a + PLACE + 8), (unsigned)MEM32(a + ACTOR_MARKS + 4), owner ? (unsigned)MEM32(owner + 4) : 0, owner ? (unsigned)MEM32(owner + ACTOR_MARKS + 4) : 0); }
 #endif
         g_ecx = ADDRESS(record);
         guest_call(DRAWN_ACTOR, 1, &a, 1);

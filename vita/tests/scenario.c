@@ -227,8 +227,9 @@ void scenario_frame(void)
     if (++frames < atoi(next)) return;
     char *step = strsep(&next, "|");
     frames = 0;
-    fprintf(stderr, "STEP %s, engine has %u KB, at most so far %u KB\n", step, (unsigned)(host_allocated >> 10),
-            (unsigned)(host_allocated_peak >> 10));
+    extern uint32_t newlib_taken(void);
+    fprintf(stderr, "STEP %s, engine has %u KB, at most so far %u KB, heap as on the Vita %u KB\n", step, (unsigned)(host_allocated >> 10),
+            (unsigned)(host_allocated_peak >> 10), (unsigned)(newlib_taken() >> 10));
     step = strchr(step, ':');
     if (!step || !engine) return;
     if (!strcmp(++step, "exit")) touch_exit(engine);
