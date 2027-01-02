@@ -1645,6 +1645,16 @@ What was wrong, and what was done:
 - **Objects had too few lamps.** The limit that an actor has counts only for meshes with bones; boxes in `WestMall` with a limit of 4 had 8 lamps in the game.
 - **The pole of a curtain lay over the cloth** in `rwsblock`. Within one object the game draws the solid parts first. 1,550 pixels on the PC, now none.
 - **The check left the level** through ways out that are wide, and compared another one. It keeps farther away from them, and ends when the level changes.
+- **Grass was missing** in `Bridge`. A ground can strew small things over itself, and the game's own code draws them now. 75,358 of 518,400 pixels on the PC, now none. With the next fixes, 3 of 123 views of `Bridge` differ on the Vita, two of them holes in the game's own picture; the check ran out of time there.
+- **`CowPasture` had no fog.** The level begins in a place without fog, so every look was noted without it. 52,212 pixels on the PC, now 3. On the Vita 260 of 320 views differed before, and 9 of 240 now.
+- **A pond of `ElephantPreserve` lay under the layers of its ground.** See-through layers of the ground now come before water. 3,605 pixels on the PC, now none.
+- **A strip of wall was missing where the fog ends** in `Bridge`. Walls behind the fog's end are only left out when no sky is drawn. 2,545 pixels on the PC, now none.
+- **Flames on a burning cow were missing** in `Bridge`, as they hang on its bones. 6,177 pixels on the PC, now none.
+- **Buildings stood in the sky over the walls of `MilitaryBase2`.** The game draws only what reaches into a zone that is seen, and lies in the part of the picture through which it is seen. Ours knew that only for smoke and the
+  ground. It holds for walls, objects and people now (`in_hidden_rooms`, `in_seen_zone`), and pieces of walls are cut by zone as well as by place. A view of `MilitaryBase2` 3,282 pixels on the PC, and one from a roof of `DogPound`
+  58,845, now none. `do rooms 0` turns it off for walls and fixed objects. What it costs or saves on the Vita was not measured.
+- **The sky of `DogPound` was black near the horizon.** All that lies near the eye of the sky was taken for the sky, up to 1,024 pieces, and here the level lies right beside that room: its walls took the place of the clouds. Now only
+  what reaches into the zone of the sky counts. 122,245 pixels on the PC, now none. On the Vita, where 92 of 240 views differed before, it was not checked again yet.
 - **The measuring build crashed when a level changed**: a report read the names of objects that were gone. It is the build with phases, which is also the one that is played with at the moment.
 
 Differences that stay, and why: the red haze when the player is hurt, which fades between the two pictures; noise on television sets; far trees, hills and roofs that only ours shows; holes that only the game's picture has; and paint on walls behind glass and wire fences, as ours

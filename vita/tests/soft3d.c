@@ -676,9 +676,9 @@ static void pixel(const target *g, int x, int y, const float *f, const float *dx
     check_pixel(&v, samplers, c);
     static int px = -2, py;                 /* P2_PIXEL="X,Y": what is drawn at this pixel, in its order */
     if (px == -2 && (!getenv("P2_PIXEL") || sscanf(getenv("P2_PIXEL"), "%d,%d", &px, &py) != 2)) px = -1;
-    if (x == px && y == py) host_log("PIXEL depth %.1f color %.3f %.3f %.3f alpha %.3f, blend %u %u %u, writes %u, lighting %u, stages %u, textures %p %p %p, second %.3f %.3f %.3f\n", (double)(1 / f[3]), (double)c[0], (double)c[1],
+    if (x == px && y == py) host_log("PIXEL depth %.1f color %.3f %.3f %.3f alpha %.3f, blend %u %u %u, writes %u, lighting %u, stages %u, textures %p %p %p, second %.3f %.3f %.3f, fog from %.0f to %.0f\n", (double)(1 / f[3]), (double)c[0], (double)c[1],
         (double)c[2], (double)c[3], (unsigned)r[RS_ALPHABLEND], (unsigned)r[RS_SRCBLEND], (unsigned)r[RS_DESTBLEND], (unsigned)r[RS_ZWRITE], (unsigned)r[RS_LIGHTING], (unsigned)g->stages, (const void *)g->s->texture[0],
-        (const void *)g->s->texture[1], (const void *)g->s->texture[2], (double)r[RS_FACTOR], (double)g->fog[0], (double)v.color[0][3]);
+        (const void *)g->s->texture[1], (const void *)g->s->texture[2], (double)r[RS_FACTOR], (double)g->fog[0], (double)v.color[0][3], (double)*(const float *)(const void *)&r[RS_FOGSTART], (double)*(const float *)(const void *)&r[RS_FOGEND]);
     write_pixel(g, x, y, c);
 }
 

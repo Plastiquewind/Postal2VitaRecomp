@@ -286,6 +286,7 @@ void phases_command(const char *command)
     if (!strncmp(command, "gauge ", 6)) { extern void gpu_watch(int on); gpu_watch(1); gauge_left = gauge_all = atoi(command + 6); return; }
 #ifdef WORLD_TEST
     if (!strncmp(command, "cut ", 4)) { extern int world_cuts; world_cuts = atoi(command + 4); return; }        /* world_test.c */
+    if (!strncmp(command, "rooms ", 6)) { extern int world_rooms; world_rooms = atoi(command + 6); return; }
 #endif
     if (!strncmp(command, "wclamp ", 7)) { extern int gpu_w_clamp; gpu_w_clamp = atoi(command + 7); host_log("COMMAND %s\n", command); return; }      /* gxm.c */
     if (!strncmp(command, "fogat ", 6)) { extern int fog_fixed; fog_fixed = atoi(command + 6); host_log("COMMAND %s\n", command); return; }      /* fog_slides.c */

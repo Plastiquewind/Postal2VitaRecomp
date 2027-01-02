@@ -69,6 +69,7 @@ static void leave_out_unseen(uint32_t model);
 static void walls_missing(uint32_t model);
 #endif
 static void grounds_find(uint32_t level);
+static void walls_rooms(void);
 static uint32_t doors, grounds;
 static int mirrored(const d3d_state *s);
 static world_fog fog_of(uint32_t zone)
@@ -91,7 +92,7 @@ static void world_camera_of(world_camera *c, uint32_t scene)
 #ifndef __vita__
     if (ready && !unseen_left_out && getenv("P2_WALLS")) walls_missing(MEM32(scene + 0x1BC));
 #endif
-    if (ready && !unseen_left_out) { unseen_left_out = 1; doors = grounds = 0; leave_out_unseen(MEM32(scene + 0x1BC)); grounds_find(MEM32(MEM32(MEM32(MEM32(scene + 4) + 0x30) + 0x80) + 0x84)); }
+    if (ready && !unseen_left_out) { unseen_left_out = 1; doors = grounds = 0; leave_out_unseen(MEM32(scene + 0x1BC)); walls_rooms(); grounds_find(MEM32(MEM32(MEM32(MEM32(scene + 4) + 0x30) + 0x80) + 0x84)); }
     level_model = MEM32(scene + 0x1BC);
     memcpy(c->view, GPTR(scene + 0x10), 64);
     memcpy(c->projection, GPTR(scene + 0x90), 64);
@@ -679,15 +680,48 @@ static void add_walls(void)
     host_log("WORLD %u walls that the engine did not show were added, in %u pieces; %u more belong to sections that it did not show at all\n", (unsigned)added, (unsigned)(pieces - before), (unsigned)nowhere);
     free(start); free(list); free(owner); free(has);
 }
+/* The zone of a point: down the tree of the level's walls, as UModel::PointRegion does. */
+static uint32_t zone_at(uint32_t model, const float *at)
+{
+    const uint32_t nodes = MEM32(model + 0x58), count = MEM32(model + 0x5C);
+    uint32_t node = 0, side = 0, last = 0;
+    for (uint32_t turns = 0; node < count && turns < 4096; ++turns) {
+        const float *const plane = GPTR(nodes + node * 0x90);
+        side = at[0] * plane[0] + at[1] * plane[1] + at[2] * plane[2] - plane[3] > 0;
+        last = node; node = MEM32(nodes + node * 0x90 + 0x38 + 4 * side);
+    }
+    return count ? MEM8(nodes + last * 0x90 + 0x6C + side) : 0;
+}
+/* One bit for each zone on either side of a triangle of the walls; 0: in none, or not known. */
+static uint64_t triangle_zones(const piece *p, uint32_t t)
+{
+    const uint16_t *const in = (const uint16_t *)(const void *)own_indices.data;
+    float c[3][3], a[3], b[3], away[3], at[3];
+    uint64_t here = 0;
+    for (uint32_t i = 0; i < 3; ++i) memcpy(c[i], corner(p, in[p->first + 3 * t + i]), 12);
+    for (int x = 0; x < 3; ++x) { a[x] = c[1][x] - c[0][x]; b[x] = c[2][x] - c[0][x]; }
+    away[0] = a[1] * b[2] - a[2] * b[1]; away[1] = a[2] * b[0] - a[0] * b[2]; away[2] = a[0] * b[1] - a[1] * b[0];
+    const float size = sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]);
+    if (!(size > 0)) return 0;
+    for (int side = -2; side <= 2; side += 4) {
+        for (int x = 0; x < 3; ++x) at[x] = (c[0][x] + c[1][x] + c[2][x]) / 3 + away[x] / size * (float)side;
+        const uint32_t zone = zone_at(level_model, at);
+        if (zone >= 64) return 0;
+        if (zone) here |= (uint64_t)1 << zone;
+    }
+    return here;
+}
 static void cut_walls(void)
 {
     enum { CELLS = 1024 };
-    static struct { int32_t x, y; uint32_t count, at; } cell[CELLS];
+    static struct { int32_t x, y; uint32_t count, at; uint64_t zones; } cell[CELLS];
     const uint32_t before = pieces;
     uint16_t *const in = (uint16_t *)(void *)own_indices.data;
     for (uint32_t n = 0; n < before; ++n) {
         piece *const p = &all->piece[n];
-        if (p->indices != &own_indices || p->primitive != 4 || all->ball[3][n] < BLOCK / 2 || p->count < 2) continue;
+        if (p->indices != &own_indices || p->primitive != 4 || p->count < 2) continue;
+        const int wall = level_model && ((const d3d_state *)(const void *)all->look[p->look])->stream[0].stride == WALL_STRIDE, large = all->ball[3][n] >= BLOCK / 2;
+        if (!large && !wall) continue;
         const float *const m = all->world[p->place];
         uint32_t cells = 0, at = 0;
         uint16_t *const of = malloc(2 * p->count), *const sorted = malloc(6 * p->count);
@@ -697,10 +731,11 @@ static void cut_walls(void)
                 const float *v = corner(p, in[p->first + 3 * t + k]), a = v[0], b = v[1], c = v[2];
                 x += a * m[0] + b * m[4] + c * m[8] + m[12]; y += a * m[1] + b * m[5] + c * m[9] + m[13];
             }
-            const int32_t cx = (int32_t)floorf(x / BLOCK), cy = (int32_t)floorf(y / BLOCK);
+            const int32_t cx = large ? (int32_t)floorf(x / BLOCK) : 0, cy = large ? (int32_t)floorf(y / BLOCK) : 0;
+            const uint64_t zones = wall ? triangle_zones(p, t) : 0;         /* by rooms too, so that in_hidden_rooms can leave out one without the other */
             uint32_t c = 0;
-            while (c < cells && (cell[c].x != cx || cell[c].y != cy)) ++c;
-            if (c == cells) { if (cells == CELLS) break; cell[cells].x = cx; cell[cells].y = cy; cell[cells++].count = 0; }
+            while (c < cells && (cell[c].x != cx || cell[c].y != cy || cell[c].zones != zones)) ++c;
+            if (c == cells) { if (cells == CELLS) break; cell[cells].x = cx; cell[cells].y = cy; cell[cells].zones = zones; cell[cells++].count = 0; }
             ++cell[c].count;
             of[t] = (uint16_t)c;
         }
@@ -1310,6 +1345,77 @@ static void range_new(uint32_t a, uint32_t place)
     memcpy(range[ranges].at, GPTR(a + PLACE), 12); range[ranges].tag = tag_of(a); range[ranges++].cull = MEMF(a + CULL_DISTANCE);
     for (uint32_t k = 0; k < pieces; ++k) if (all->piece[k].place == place && !range_of[k] && corners_of(mesh, all->piece[k].stream[0])) range_of[k] = (uint16_t)ranges;
 }
+/* The game goes from zone to zone through the ways between them, and draws an object only if it reaches into a zone that is seen and lies in the part of the picture through
+ * which it is seen. Without that, buildings stood in the sky over the walls of MilitaryBase2, where whoever made the level relied on it. */
+#define ROOMED 6144u
+static struct { uint64_t zones; float ball[4]; } roomed[ROOMED];
+static uint16_t roomed_of[PIECES];          /* 0: always drawn, else the place in roomed[] and one */
+static uint32_t roomeds;
+int world_rooms = 1;                        /* "do rooms 0": without */
+static void rooms_new(uint32_t a, uint32_t place)
+{
+    const uint32_t mesh = MEM32(a + STATIC_MESH), count = MEM32(a + 0xB0), list = MEM32(a + 0xAC), rooms = level_model ? MEM32(level_model + 0xC0) : 0, most = level_model ? MEM32(level_model + 0xC4) : 0;
+    uint64_t zones = 0;
+    if (!count || !rooms || (roomeds == ROOMED && full(24, "objects in rooms"))) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t room = MEM32(list + 4 * i), zone = room < most ? MEM32(rooms + 20 * room) : 0;
+        if (!zone || zone >= 64) return;
+        zones |= (uint64_t)1 << zone;
+    }
+    float *const ball = roomed[roomeds].ball;
+    uint32_t n = 0;
+    for (int again = 0; again < 2; ++again) for (uint32_t k = 0; k < pieces; ++k) {       /* the middle of its pieces, then how far they reach */
+        if (all->piece[k].place != place || all->ball[3][k] > FAR_AWAY || !corners_of(mesh, all->piece[k].stream[0])) continue;
+        if (!again) { if (!n++) memset(ball, 0, 16); for (int x = 0; x < 3; ++x) ball[x] += all->ball[x][k]; continue; }
+        float d = 0;
+        for (int x = 0; x < 3; ++x) d += (all->ball[x][k] - ball[x] / (float)n) * (all->ball[x][k] - ball[x] / (float)n);
+        d = sqrtf(d) + all->ball[3][k];
+        if (d > ball[3]) ball[3] = d;
+        /* two objects in one place: both have to be out of sight, so neither is asked */
+        roomed_of[k] = roomed_of[k] ? UINT16_MAX : (uint16_t)(roomeds + 1);
+    }
+    if (!n) return;
+    for (int x = 0; x < 3; ++x) ball[x] /= (float)n;
+    roomed[roomeds++].zones = zones;
+}
+/* The same for walls: the zones on both sides of each triangle. The game draws those of a room only when it sees the room. */
+static void walls_rooms(void)
+{
+    uint32_t known_ones = 0;
+    if (!doors || doors == DOORS) return;
+    for (uint32_t k = 0; k < pieces; ++k) {
+        const piece *const p = &all->piece[k];
+        uint64_t zones = 0;
+        uint32_t t = 0;
+        if (p->indices != &own_indices || p->primitive != 4 || all->ball[3][k] > FAR_AWAY || ((const d3d_state *)(const void *)all->look[p->look])->stream[0].stride != WALL_STRIDE) continue;
+        if (roomeds == ROOMED && full(24, "objects in rooms")) break;
+        for (; t < p->count; ++t) {
+            const uint64_t here = triangle_zones(p, t);
+            if (!here) break;                       /* in no room, or in one without a bit: it stays */
+            zones |= here;
+        }
+        if (t < p->count || !zones) continue;
+        for (int x = 0; x < 4; ++x) roomed[roomeds].ball[x] = all->ball[x][k];
+        roomed[roomeds++].zones = zones; roomed_of[k] = (uint16_t)roomeds; ++known_ones;
+    }
+    host_log("WORLD %u pieces of walls belong to rooms\n", (unsigned)known_ones);
+}
+static int in_hidden_rooms(uint32_t which, const world_camera *c)
+{
+    const float *const ball = roomed[which].ball, *const v = c->view, deep = ball[0] * v[2] + ball[1] * v[6] + ball[2] * v[10] + v[14];
+    const uint64_t seen = roomed[which].zones & c->zones;
+    if (!seen) return 1;
+    if (deep < ball[3] + 8) return 0;
+    for (uint32_t z = 1; z < 64; ++z) if (seen >> z & 1) {
+        int in = 1;
+        for (int x = 0; x < 2; ++x) {
+            const float size = c->projection[5 * x], at = size * (ball[0] * v[x] + ball[1] * v[4 + x] + ball[2] * v[8 + x] + v[12 + x]) / deep, r = 1.1f * size * ball[3] / (deep - ball[3]);
+            in &= at + r >= c->zone_box[z][x] && at - r <= c->zone_box[z][2 + x];
+        }
+        if (in) return 0;
+    }
+    return 1;
+}
 static uint32_t around_of(const piece *p) { return ((const d3d_state *)(const void *)all->look[p->look])->render[RS_AMBIENT]; }
 static void things_find_models(void)
 {
@@ -1367,7 +1473,7 @@ static void things_find_models(void)
         while (q < places && memcmp(all->world[q], matrix, 64)) ++q;
         /* The game goes from room to room, so that it never draws what is in none: a facade of EastMall, black, hid a part of the sky. */
         const int nowhere = !MEM32(a + 0xB0);
-        if (q < places) { owned[q] = nowhere && owned[q] != 1 ? 2 : 1; range_new(a, q); pane_new(a, q); }
+        if (q < places) { owned[q] = nowhere && owned[q] != 1 ? 2 : 1; range_new(a, q); rooms_new(a, q); pane_new(a, q); }
         else if (!nowhere) { thing_new(a, 1); ++fixed; }
     }
     host_log("WORLD %u objects lie where only others were drawn\n", (unsigned)strange);
@@ -2028,6 +2134,7 @@ static void people_copy(uint32_t level, const world_camera *c, uint32_t scene, c
         if (MEM32(a + of.hidden) & of.hidden_bit || actor_out_of_range(a, c) || in_no_room(a, c) || MEM8(a + DRAWN_AS) != 2 || !MEM32(a + MESH) || (MEM32(a + BASE) && MEM32(a + ON_BONE))) continue;
         const float x = MEMF(a + PLACE) - eye[0], y = MEMF(a + PLACE + 4) - eye[1], z = MEMF(a + PLACE + 8) - eye[2];
         if (x * x + y * y + z * z > end * end || !in_picture(c, x, y, z, 120)) continue;
+        if (c->zones && !in_seen_zone(a, level_model, c, (const float[]){MEMF(a + PLACE), MEMF(a + PLACE + 4), MEMF(a + PLACE + 8), 150})) continue;
         ++people_near;
         g_ecx = scene;
         if (!guest_call(method(scene, FILTER), 1, &a, 1)) continue;
@@ -2330,6 +2437,11 @@ static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
         if (actor_out_of_range(a, c) || in_no_room(a, c)) continue;
         if (MEM32(a + BASE) && MEM8(MEM32(a + BASE) + DRAWN_AS) == 2) continue;         /* worn by someone; comes with the people */
         thing_look(t);
+        if (c->zones) {                     /* the same rule as for what never moves: in_hidden_rooms */
+            const int unknown = t->model == UNKNOWN;
+            const float ball[4] = {unknown ? t->ball[0] : t->world[12], unknown ? t->ball[1] : t->world[13], unknown ? t->ball[2] : t->world[14], unknown ? t->ball[3] : t->reach + 64};
+            if (!in_seen_zone(a, level_model, c, ball)) continue;
+        }
         if (t->model == UNKNOWN) {
             ++without;
             if (world_test_tell_unknown) {
@@ -2885,6 +2997,8 @@ void world_test_scene(world_camera *c, uint32_t scene)
     world_camera_of(c, scene);
     moves_now(level);
     c->no_ground = ready && pieces ? ground_hidden(c) : 0;
+    c->zones = 0;
+    if (ready && roomeds && world_rooms && zones_look(c)) for (uint32_t z = 1; z < 64; ++z) if (zone_seen[z]) { c->zones |= (uint64_t)1 << z; memcpy(c->zone_box[z], open[z], 16); }
 #ifndef __vita__
     if (ready && pieces && pair_due(d3d8_frames)) smoke_find(scene, c);          /* the smoke of this very picture */
 #endif
@@ -3007,6 +3121,7 @@ void world_test_forget(void)
     textures = textures_wanted = textures_got = 0;
     last_one = 0;
     ranges = 0; memset(range_of, 0, sizeof range_of);
+    roomeds = 0; memset(roomed_of, 0, sizeof roomed_of);
     things = models = model_pieces = shown_things = things_noted = level_noted = learning = puffs = lamp_glows = 0;
     memset(model_sorted, 0, sizeof model_sorted);
     memset(known, 0, sizeof known); memset(own_lamps, 0, sizeof own_lamps); memset(maybe_known, 0, sizeof maybe_known); maybes = passing_count = 0; panes = pane_pieces = throughs = puff_balls = helds[0] = helds[1] = 0; memset(in_pane, 0, sizeof in_pane);
@@ -3462,6 +3577,7 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
         const uint32_t i = only ? only[k] : from + k;
         if (!only && in_pane[i]) continue;                  /* draw_through */
         if (range_of[i] && (left_out_here(range[range_of[i] - 1].tag, seen_from) || out_of_range(range[range_of[i] - 1].at, range[range_of[i] - 1].cull, seen_from))) continue;
+        if (roomed_of[i] && roomed_of[i] != UINT16_MAX && seen_from->zones && v == seen_from->view && in_hidden_rooms(roomed_of[i] - 1, seen_from)) continue;
         const float x = all->ball[0][i], y = all->ball[1][i], z = all->ball[2][i], r = all->ball[3][i];
         const float depth = x * v[2] + y * v[6] + z * v[10] + v[14];
         /* Behind the end of the fog a wall has the color of the fog. It may hide a sky of another color, as in Bridge, where a brown strip stood in the grey without it. */
@@ -3623,12 +3739,17 @@ void world_test_draw_all(const world_camera *c)
         if (memcmp(sky_of, c->sky_at, sizeof sky_of)) {
             memcpy(sky_of, c->sky_at, sizeof sky_of);
             skies = 0;
+            /* The room of the sky may lie right beside the level, as in DogPound, where 1024 walls of the level took the place of the clouds: only what reaches into its zone. */
+            const uint32_t zone = zone_at(level_model, sky_of);
+            const uint64_t here = zone && zone < 64 ? (uint64_t)1 << zone : 0;
             /* Here the game draws all walls before the meshes, see-through ones too: the upper clouds are a wall, and hide what the lower ones cover. */
-            for (uint32_t group = 0, before = 0; group < 3; ++group, before = skies) for (uint32_t i = 0; i < fixed_pieces && skies < 1024; ++i) {
+            for (uint32_t group = 0, before = 0; group < 3; ++group, before = skies) for (uint32_t i = 0; i < fixed_pieces; ++i) {
+                if (here && roomed_of[i] && roomed_of[i] != UINT16_MAX && !(roomed[roomed_of[i] - 1].zones & here)) continue;
                 if (group != (all->piece[i].indices != &own_indices ? 2u : stage_of(&all->piece[i]) ? 1u : 0u)) continue;
                 float q = 0;
                 for (int k = 0; k < 3; ++k) q += (all->ball[k][i] - sky_of[k]) * (all->ball[k][i] - sky_of[k]);
                 if (q >= SKY_ROOM * SKY_ROOM) continue;
+                if (skies == 1024) { full(25, "pieces of the sky"); break; }
                 /* Clouds and the glow of the sun write their depth, so the farthest has to come first. They were noted in the order that was right for another eye, and the
                  * glow cut a triangle out of the clouds of Junkyard. */
                 uint32_t to = skies++;
@@ -3637,6 +3758,8 @@ void world_test_draw_all(const world_camera *c)
             }
         }
 #ifndef __vita__
+        static uint32_t told_skies;
+        if (told_skies != skies) { told_skies = skies; host_log("WORLD %u pieces in the sky, zone %u\n", (unsigned)skies, (unsigned)zone_at(level_model, sky_of)); }
         if (getenv("P2_WHO_SKY") && pair_due(d3d8_frames)) for (uint32_t i = 0; i < skies; ++i) {
             const piece *const p = &all->piece[sky[i]];
             host_log("SKY %u: piece %u, look %u, %u triangles, stage %u, rank %u, a wall %d, ball %.0f %.0f %.0f %.0f, move %u, range %u\n", (unsigned)i, (unsigned)sky[i], (unsigned)p->look, (unsigned)p->count, (unsigned)stage_of(p),
