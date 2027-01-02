@@ -12,13 +12,32 @@
 
 void host_trace(void);
 void scenario_frame(void);
-typedef struct { uint32_t address, size, tag; } block;
+typedef struct { uint32_t address, size, tag, load, from; } block;
 #define SLOTS (1u << 21)
 static block *blocks;
 typedef struct { char name[60]; uint32_t bytes, count, big_bytes, big_count; } tag;
 #define TAGS 60000
 static tag tags[TAGS];
 static uint32_t tag_count, original[8], table[8];
+
+/* With P2_LEFT=TAG, the callers of each block with that tag are kept, and those of former levels are printed at the end. */
+#define CALLERS 12
+typedef struct { uint32_t at[CALLERS], bytes, count; } callers;
+static callers from[20000];
+static uint32_t froms;
+extern char __executable_start, etext;
+extern uint32_t host_level_loads;
+static uint32_t who_calls(void)
+{
+    callers now = {{0}, 0, 0};
+    const uint32_t *sp = (const uint32_t *)__builtin_frame_address(0);
+    for (uint32_t i = 0, n = 0; i < 700 && n < CALLERS; ++i)
+        if (sp[i] > ADDRESS(&__executable_start) && sp[i] < ADDRESS(&etext) && sp[i] & 1) now.at[n++] = sp[i];
+    uint32_t i = 0;
+    while (i < froms && memcmp(from[i].at, now.at, sizeof now.at)) ++i;
+    if (i == froms && froms < 19999) from[froms++] = now;
+    return i;
+}
 
 static block *slot_of(uint32_t address)
 {
@@ -48,7 +67,9 @@ static uint32_t tag_of(uint32_t name)
 static void add(uint32_t address, uint32_t size, uint32_t t)
 {
     if (!address) return;
-    *slot_of(address) = (block){address, size, t};
+    static const char *left;
+    if (!left) left = getenv("P2_LEFT") ? getenv("P2_LEFT") : "";
+    *slot_of(address) = (block){address, size, t, host_level_loads, *left && !strncmp(tags[t].name, left, strlen(left)) ? who_calls() : 0};
     tags[t].bytes += size;
     ++tags[t].count;
     if (size > BIG) { tags[t].big_bytes += size; ++tags[t].big_count; }
@@ -95,6 +116,17 @@ WINAPI_(profile_Free, 1)
     uint32_t arguments[1] = {ARG(0)};
     drop(arguments[0]);
     return guest_call(original[2], 1, arguments, 1);
+}
+
+/* What lies around the array that esi points to, and its first elements of 36 bytes. */
+void frames_line(void)
+{
+    if (!host_allocated || g_ebp < 0x10000u || g_esi < 0x80000000u) return;
+    fprintf(stderr, "AROUND esi %08X:", (unsigned)g_esi);
+    for (uint32_t i = 0; i < 48; ++i) fprintf(stderr, " %s%08X", i == 32 ? "| " : "", (unsigned)MEM32(g_esi - 128 + 4 * i));
+    if (MEM32(g_esi) > 0x84000000u && MEM32(g_esi) < 0x94000000u)
+        for (uint32_t i = 0; i < 18; ++i) fprintf(stderr, "%s%g/%08X", i % 9 ? " " : "\nELEMENT ", (double)MEMF(MEM32(g_esi) + 4 * i), (unsigned)MEM32(MEM32(g_esi) + 4 * i));
+    fprintf(stderr, "\n");
 }
 
 static int frames_wanted(void)
@@ -180,8 +212,22 @@ void host_frame(void)
         const uint32_t list[2] = {ADDRESS(lists[i]), MEM32(GLOG)};
         guest_call(STATIC_EXEC, 2, list, 0);
     }
+    if (getenv("P2_LEFT")) {
+        const char *const left = getenv("P2_LEFT");
+        for (uint32_t i = 0; i < SLOTS; ++i) {
+            if (!blocks[i].address || strncmp(tags[blocks[i].tag].name, left, strlen(left)) || blocks[i].load >= host_level_loads) continue;
+            from[blocks[i].from].bytes += blocks[i].size;
+            ++from[blocks[i].from].count;
+        }
+        for (uint32_t i = 0; i < froms; ++i) {
+            if (!from[i].count) continue;
+            fprintf(stderr, "LEFT %u blocks, %u bytes\nTRACE 00000000 00000000", (unsigned)from[i].count, (unsigned)from[i].bytes);
+            for (int k = 0; k < CALLERS; ++k) fprintf(stderr, " %08X", (unsigned)from[i].at[k]);
+            fprintf(stderr, "\n");
+        }
+    }
     qsort(tags, tag_count, sizeof *tags, larger);
-    for (uint32_t i = 0; i < tag_count && i < 50; ++i)
+    for (uint32_t i = 0; i < tag_count && i < (getenv("P2_TAGS") ? (uint32_t)atoi(getenv("P2_TAGS")) : 50u); ++i)
         fprintf(stderr, "TAG %-58s %8u KB in %7u, larger than 32 KB: %8u KB in %5u\n", tags[i].name,
                 (unsigned)(tags[i].bytes >> 10), (unsigned)tags[i].count, (unsigned)(tags[i].big_bytes >> 10),
                 (unsigned)tags[i].big_count);

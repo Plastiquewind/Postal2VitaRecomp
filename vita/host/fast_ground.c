@@ -30,6 +30,7 @@ void ground_pass(void);
 void ground_all(void);
 
 #define FARRAY_ADD 0x98029D80u
+#define FARRAY_REALLOC 0x980038FFu           /* makes room for the number at +8 */
 #define LAYER(terrain, i, field) MEM32((terrain) + (uint32_t)(i) * 0x78u + (field))
 enum { FOUR_BYTES = 5, WITH_PALETTE = 0, HEIGHTS = 0xA };
 
@@ -358,12 +359,37 @@ static void sector_vertices(uint32_t sector, drawn *out, float *box, uint8_t *be
         }
 }
 
+/* The vertices of all sectors lie in lists of at most 65,535 (28 bytes each at +1268: +4 the vertices, +8 their number, +C room). The
+ * engine lets a list grow by three eighths whenever it is full. Each time both the old and the new one are in memory, 2 and 2.8 MB at
+ * the end, and the last one has room for more than a list may hold. Here the first sector of a list makes room for all that follow. */
+static void room_for_sectors(uint32_t sector, uint32_t columns, uint32_t rows)
+{
+    const uint32_t terrain = MEM32(sector + 0x40), lists = MEM32(terrain + 0x1268), number = MEM32(sector + 0x8C), list = lists + 28 * number + 4;
+    const uint32_t width = MEM32(terrain + 0x11B4) - 1, height = MEM32(terrain + 0x11B8) - 1;      /* in squares */
+    if (!columns || !rows || MEM32(list + 4) != (columns + 1) * (rows + 1)) return;
+    /* Neighbours both have the vertices between them. The first sector has the size of all but the last ones. */
+    uint32_t want = (width + (width + columns - 1) / columns) * (height + (height + rows - 1) / rows);
+    for (uint32_t i = 0; i < number; ++i) want -= want < MEM32(lists + 28 * i + 8) ? want : MEM32(lists + 28 * i + 8);
+    if (want > 0xFFFFu) want = 0xFFFFu;
+#ifdef P2_SCENE_CHECK_BUILD
+    host_log("ground: %u by %u squares, %u by %u in a sector, list %u, room for %u\n", (unsigned)width, (unsigned)height, (unsigned)columns, (unsigned)rows, (unsigned)number, (unsigned)want);
+#endif
+    if (want <= MEM32(list + 8)) return;
+    const uint32_t row = g_ecx, size = sizeof(drawn);
+    MEM32(list + 8) = want;
+    g_ecx = list;
+    guest_call(FARRAY_REALLOC, 1, &size, 1);
+    g_ecx = row;
+    MEM32(g_ebp - 0x4Cu) = MEM32(list);
+}
+
 /* In ebx the sector, in ecx the row; where the vertices go is at ebp - 4C. */
 void ground_sector_vertices(void)
 {
     const uint32_t sector = g_ebx, columns = MEM32(sector + 0x60), rows = MEM32(sector + 0x64);
     float *box = (float *)GPTR(sector + 0x44);
     if ((int32_t)columns < 0 || (int32_t)rows < 0) return;
+    if (!g_ecx) room_for_sectors(sector, columns, rows);
 #ifdef P2_SCENE_CHECK_BUILD
     static drawn *mine;
     static float expected[6];

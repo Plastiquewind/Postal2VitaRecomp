@@ -72,6 +72,32 @@ real exit, loading a save after it, and loading the save of the level one is in.
 Only plain variables are cleared, not lists. A list that points into the old level would keep it loaded; the log then
 says so ("still loaded"). None of the runs had one.
 
+### After many changes
+
+During the picture checks the game ran out of memory twice on the Vita, after 16 or more starts of a level in one run. The heap was nearly full
+(263 and 266 of its 266 thousand KB), with 32 and 46 thousand KB of it free in pieces. One request that failed was for 2,837,844 bytes, the other for 524,288.
+
+Measured on the PC with newlib's allocator, 24 changes between `library1`, `Hospital`, `rwsblock`, `library2` and `Greenbelt1`, sound and picture off
+(KB of 1,024 bytes):
+
+- **The heap grows from 214 to 239 MB (thousand KB), at most 241.6.** Most of that comes in the first five changes; then it is 2 to 3 MB for each round of four.
+- **The engine keeps about 850 KB more with each round of four levels.** Nearly all of it are Karma's collision shapes of actors (`sub_9838D880`): 8,127
+  blocks more after 12 changes. Whether the original does the same was not looked at. They are not released yet: what removes a shape from an actor is not understood well enough.
+- **The list of the ground's vertices** grew by three eighths whenever it was full, with the old and the new one in memory, and the last step was the
+  2,837,844 bytes above. `fast_ground.c` now makes room for the right number at the first sector. The steps of 2.0 and 2.8 MB are gone. In the long run the
+  heap's highest point went from 241.6 to 240.1, so this removes one request that failed, not the growth. (That run still reckoned with sectors of 16
+  squares in every level. Some have 8, which the code now reads from the sector.) Compared with the original in six levels: 0 of about 165,000 vertices wrong.
+
+Tried and left out:
+
+- **Large blocks from the other end of the heap**, in a list of their own: after 8 changes the heap had 247 MB with blocks from 32 KB on or from 4 KB on, and 255 MB from 1 KB on,
+  against 235 MB without.
+- **Collecting garbage once more after the start of a level**: frees 1 to 18 MB, but the heap is fullest during the load, and its size stayed the same.
+
+Not tested on the Vita yet: how many changes it takes now until memory runs out.
+
+`P2_GROWS=1` prints who makes the heap grow by 1 MB or more, and `P2_LEFT=TAG` with `--profile` prints the callers of blocks with that tag that former levels left.
+
 ## What is left in a level, and could shrink
 
 | Class | MB in `suburbs-3` | Idea |

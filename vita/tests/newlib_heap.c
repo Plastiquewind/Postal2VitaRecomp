@@ -23,6 +23,7 @@ static uint32_t reent[1024];                /* struct _reent: only its error num
 void *_impure_ptr = reent;
 static uint8_t *heap;
 static uint32_t end;
+void host_trace(void), frames_line(void);
 uint32_t newlib_taken(void) { return end; }
 
 /* Before the system's library spreads out. */
@@ -37,6 +38,7 @@ void *_sbrk_r(void *r, ptrdiff_t more)
     (void)r;
     if ((int64_t)end + more > (int64_t)HEAP || (int64_t)end + more < 0) return (void *)-1;
     end += (uint32_t)more;
+    if (more >= 1 << 20 && getenv("P2_GROWS")) { fprintf(stderr, "GREW by %u KB to %u KB\n", (unsigned)more >> 10, (unsigned)end >> 10); host_trace(); frames_line(); }
     return heap + end - more;
 }
 
