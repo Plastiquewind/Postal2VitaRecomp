@@ -3,7 +3,7 @@
 #include "d3d8.h"
 #ifdef WORLD_TEST
 typedef struct { uint32_t color; float start, end; } world_fog;                         /* end 0: none */
-typedef struct { float view[16], projection[16], sky_view[16], sky_at[3]; world_fog fog, sky_fog; int sky, no_ground, ranged; float viewer[3]; uint32_t tags, tag[32]; } world_camera;
+typedef struct { float view[16], projection[16], sky_view[16], sky_at[3]; world_fog fog, sky_fog; int sky, no_ground, ranged; float viewer[3]; uint32_t eye_zone, tags, tag[32]; } world_camera;
 /* no_ground: its zone is not seen from here; viewer: from where the game measures how far objects are, if it does (ranged); tag: objects that this zone leaves out */
 void world_test_scene(world_camera *c, uint32_t scene);    /* from a FLevelSceneNode: the camera, and what moves; for the game's thread */
 extern uint32_t d3d8_frames;

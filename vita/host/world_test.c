@@ -85,6 +85,7 @@ static void world_camera_of(world_camera *c, uint32_t scene)
     const uint32_t player = MEM32(MEM32(scene + 4) + 0x30), who = player && MEM32(player + pawn) ? MEM32(player + pawn) : player, zone = who ? MEM32(who + region) : 0;
     const uint32_t sky = zone ? MEM32(zone + sky_zone) : 0;
     c->fog = fog_of(zone);
+    c->eye_zone = MEM32(scene + 0x1C4);
     c->tags = 0;
     c->ranged = player && MEM32(player + 0x3F8) & 0x2800;           /* flags of the picture: only with one of these the game looks at the distances */
     if (c->ranged) {
@@ -588,15 +589,17 @@ static uint8_t large_known[PIECES];
 #define DOOR_CORNERS 16u
 static struct { float plane[4], ball[4], corner[DOOR_CORNERS][3]; uint8_t behind, front, corners; } door[DOORS];
 static uint8_t ground_zone[16];
-static int ground_hidden(const world_camera *c, uint32_t eye_zone)
+static float open[ZONES_MOST][4];            /* the part of the picture through which a zone is seen */
+static uint8_t zone_seen[ZONES_MOST];
+static int zones_look(const world_camera *c)            /* 0: not known */
 {
-    static float open[ZONES_MOST][4];
-    static uint8_t seen[ZONES_MOST];
+    uint8_t *const seen = zone_seen;
+    const uint32_t eye_zone = c->eye_zone;
     const float *const v = c->view;
     float eye[3];
-    if (!eye_zone || eye_zone >= ZONES_MOST || !grounds || doors == DOORS) return 0;
+    if (!eye_zone || eye_zone >= ZONES_MOST || !doors || doors == DOORS) return 0;
     for (int k = 0; k < 3; ++k) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
-    memset(seen, 0, sizeof seen);
+    memset(seen, 0, ZONES_MOST);
     seen[eye_zone] = 1; open[eye_zone][0] = open[eye_zone][1] = -1; open[eye_zone][2] = open[eye_zone][3] = 1;
     for (int again = 1, turns = 0; again; ++turns) {
         if (turns == 64) return 0;
@@ -635,8 +638,33 @@ static int ground_hidden(const world_camera *c, uint32_t eye_zone)
             }
         }
     }
-    for (uint32_t i = 0; i < grounds; ++i) if (seen[ground_zone[i]]) return 0;
     return 1;
+}
+static int ground_hidden(const world_camera *c)
+{
+    if (!grounds || !zones_look(c)) return 0;
+    for (uint32_t i = 0; i < grounds; ++i) if (zone_seen[ground_zone[i]]) return 0;
+    return 1;
+}
+/* The game draws smoke and fire, as all that may move, only when a zone is seen that it reaches into, and the ball around it lies in the part of the picture through which
+ * that zone is seen. What is in no room is never drawn: a cloud of smoke in the first scene of Brewery. Behind zones_look. */
+static int in_seen_zone(uint32_t a, uint32_t model, const world_camera *c, const float *ball)
+{
+    const uint32_t count = MEM32(a + 0xB0), list = MEM32(a + 0xAC), rooms = MEM32(model + 0xC0), most = MEM32(model + 0xC4);
+    const float *const v = c->view, deep = ball[0] * v[2] + ball[1] * v[6] + ball[2] * v[10] + v[14];
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t room = MEM32(list + 4 * i), zone = room < most ? MEM32(rooms + 20 * room) : 0;
+        if (!zone || zone >= ZONES_MOST) return 1;
+        if (!zone_seen[zone]) continue;
+        if (deep < ball[3] + 8) return 1;
+        int in = 1;
+        for (int x = 0; x < 2; ++x) {
+            const float size = c->projection[5 * x], at = size * (ball[0] * v[x] + ball[1] * v[4 + x] + ball[2] * v[8 + x] + v[12 + x]) / deep, r = 1.1f * size * ball[3] / (deep - ball[3]);
+            in &= at + r >= open[zone][x] && at - r <= open[zone][2 + x];
+        }
+        if (in) return 1;
+    }
+    return 0;
 }
 static void grounds_find(uint32_t level)
 {
@@ -1047,6 +1075,8 @@ static int out_of_range(const float *at, float cull, const world_camera *c)
     const float x = c->viewer[0] - at[0], y = c->viewer[1] - at[1], z = c->viewer[2] - at[2], far = x * x + y * y + z * z;
     return cull > 0 ? far > cull * cull : far < cull * cull;
 }
+/* The game goes from room to room, unless the eye is in no zone: what is in no room is not drawn. */
+static int in_no_room(uint32_t a, const world_camera *c) { return c->eye_zone && !MEM32(a + 0xB0); }
 static int actor_out_of_range(uint32_t a, const world_camera *c) { return (c->tags && left_out_here(MEM32(a + TAG), c)) || out_of_range(GPTR(a + PLACE), MEMF(a + CULL_DISTANCE), c); }
 static void range_new(uint32_t a, uint32_t place)
 {
@@ -1399,8 +1429,8 @@ static void thing_wanted(uint32_t i)
 #define FOLK 1024u                          /* suburbs-3 has more than 256 people, heads and dead ones with them */
 #define BODIES 128u
 #define PASSES 8u                           /* in a body: draws of all its materials */
-#define SEEN 48u                            /* bodies and heads in a frame */
-#define BONES 8192u                         /* in a frame */
+#define SEEN 160u                           /* bodies and heads in a frame; a fight in Brewery had more than 48 */
+#define BONES 16384u                        /* in a frame */
 #define SHAPES 256u
 #define CORNERS 24576u                      /* vertices in a frame */
 #define ON_BONE 0x138u                      /* AActor.AttachmentBone; 0: none */
@@ -1742,7 +1772,7 @@ static void people_copy(uint32_t level, const world_camera *c, uint32_t scene, c
             --folks; folk[i] = folk[folks]; folk_number[i] = folk_number[folks]; --i;
             continue;
         }
-        if (MEM32(a + of.hidden) & of.hidden_bit || actor_out_of_range(a, c) || MEM8(a + DRAWN_AS) != 2 || !MEM32(a + MESH) || (MEM32(a + BASE) && MEM32(a + ON_BONE))) continue;
+        if (MEM32(a + of.hidden) & of.hidden_bit || actor_out_of_range(a, c) || in_no_room(a, c) || MEM8(a + DRAWN_AS) != 2 || !MEM32(a + MESH) || (MEM32(a + BASE) && MEM32(a + ON_BONE))) continue;
         const float x = MEMF(a + PLACE) - eye[0], y = MEMF(a + PLACE + 4) - eye[1], z = MEMF(a + PLACE + 8) - eye[2];
         if (x * x + y * y + z * z > end * end || !in_picture(c, x, y, z, 120)) continue;
         ++people_near;
@@ -2021,7 +2051,7 @@ static void things_copy(uint32_t level, const world_camera *c, uint32_t scene)
         if (x * x + y * y + z * z > far * far) continue;
         ++looked;
         if (MEM32(a + of.hidden) & of.hidden_bit || MEM8(a + DRAWN_AS) != 8 || !MEM32(a + STATIC_MESH)) continue;
-        if (actor_out_of_range(a, c)) continue;
+        if (actor_out_of_range(a, c) || in_no_room(a, c)) continue;
         if (MEM32(a + BASE) && MEM8(MEM32(a + BASE) + DRAWN_AS) == 2) continue;         /* worn by someone; comes with the people */
         thing_look(t);
         if (t->model == UNKNOWN) {
@@ -2356,7 +2386,7 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
     const uint64_t began = host_ticks_us();
     struct { float depth; uint32_t record; } list[256], x;
     const float *v = c->view, end = c->fog.end > 0 ? c->fog.end : 65536;
-    uint32_t n = 0;
+    uint32_t n = 0, zones = 2;
     for (uint32_t i = 0; i < puffs && (n < 256 || !full(12, "smoke in one picture")); ++i) {
         const uint32_t a = puff[i].actor;
         if (puff[i].number >= last || MEM32(objects + 4 * puff[i].number) != a || MEM32(a + of.gone) & of.gone_bit) { puff[i--] = puff[--puffs]; continue; }
@@ -2368,6 +2398,22 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
         const float *ball = (const float *)(const void *)&record[n][0x64 / 4];
         const float depth = ball[0] * v[2] + ball[1] * v[6] + ball[2] * v[10] + v[14];
         if (depth - ball[3] > end || depth + ball[3] < 0) continue;
+        if (zones == 2) zones = (uint32_t)zones_look(c);
+#ifndef __vita__
+        if (getenv("P2_PUFFS") && pair_due(d3d8_frames)) {           /* a test: which rooms smoke and fire are in, and whether those are seen */
+            const uint32_t rooms = MEM32(MEM32(scene + 0x1BC) + 0xC0);
+            char name[64];
+            object_name(name, MEM32(a + 0x24));
+            host_log("PUFF %s %u type %u, ball %.0f %.0f %.0f %.0f depth %.0f, zones known %u, eye in %u, hidden %u, in %u rooms:", name, (unsigned)MEM32(a + 4), MEM8(a + DRAWN_AS), (double)ball[0], (double)ball[1], (double)ball[2], (double)ball[3],
+                     (double)depth, (unsigned)zones, (unsigned)c->eye_zone, (unsigned)!in_seen_zone(a, MEM32(scene + 0x1BC), c, ball), (unsigned)MEM32(a + 0xB0));
+            for (uint32_t k = 0; k < MEM32(a + 0xB0) && k < 12; ++k) {
+                const uint32_t z = MEM32(rooms + 20 * MEM32(MEM32(a + 0xAC) + 4 * k));
+                host_log(" %u(%u %.2f %.2f %.2f %.2f)", (unsigned)z, z < ZONES_MOST ? zone_seen[z] : 9u, z < ZONES_MOST ? (double)open[z][0] : 0, z < ZONES_MOST ? (double)open[z][1] : 0, z < ZONES_MOST ? (double)open[z][2] : 0, z < ZONES_MOST ? (double)open[z][3] : 0);
+            }
+            host_log("\n");
+        }
+#endif
+        if (zones && !in_seen_zone(a, MEM32(scene + 0x1BC), c, ball)) continue;
         /* what is not see-through, as a pool of something thick, comes before all smoke */
         list[n].depth = record[n][0x7C / 4] ? depth : 1e30f; list[n].record = ADDRESS(record[n]); ++n;
     }
@@ -2444,7 +2490,7 @@ void world_test_scene(world_camera *c, uint32_t scene)
     if (!ready && !things_noted) things_note(level);         /* whether this is the frame that shows the whole level, only the second core knows */
     world_camera_of(c, scene);
     moves_now(level);
-    c->no_ground = ready && pieces && ground_hidden(c, MEM32(scene + 0x1C4));
+    c->no_ground = ready && pieces && ground_hidden(c);
     if (ready && pieces) { things_copy(level, c, scene); mirrors_look(c, MEM32(MEM32(scene + 4) + 0x30)); }
     g_eax = eax; g_ecx = ecx; g_edx = edx;
 }

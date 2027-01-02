@@ -1546,10 +1546,12 @@ It finds only what the two show differently: a hole that the graphics chip makes
 | `suburbs-3`, 440 | not comparable with the row above: other places | 13 differ |
 | `Estates`, 440 | 57 differ | 34 differ |
 | `suburbs-2`, 440 | 7 differ | |
-| `parcelcenter`, 440 | 24 differ | 20 differ |
+| `parcelcenter`, 440 | 24 differ | 20, then 23 differ; the largest are noise on television sets |
 | `Church`, 440 | 40 differ | 24 differ |
 | `Junkyard`, 257: the player is crushed at place 64 | 218 differ | 26 differ |
 | `Napalm`, 440 | 15 differ, before the moving textures were fixed | |
+| `Brewery`, 137: the player dies in a fight | 11 differ, before smoke and the number of people were fixed | |
+| `Compound`, 176: the player dies in a fight | 22 differ, before smoke was fixed | |
 
 What was wrong, and what was done:
 
@@ -1585,6 +1587,9 @@ What was wrong, and what was done:
   The see-through walls of the sky are now sorted for the sky's own eye. 3,001 pixels of a view differed on the PC, now none.
 - **Textures stood still that should move**, as the waterfall of `Napalm` and others in `EastMall`. Ours looked for the materials that move them before those of the level were loaded, followed only one layer of each look, and
   did not know materials around other ones. 9,485 pixels of a view of the waterfall differed on the PC, now none. In `Napalm` and `EastMall` the source of every moving texture is found.
+- **Smoke and fire were drawn that the game leaves out.** The game goes from room to room and never draws what is in none; ours asked only whether it is in the picture. Now effects, movable things and people that are in no
+  room are left out, and effects also when no zone that they reach into is seen. 57,338 pixels of the first scene of `Brewery` differed on the PC, now none.
+- **Room for 48 people and heads in a picture** was too little for a fight in `Brewery`, so some were missing. There is room for 160 now.
 - **The measuring build crashed when a level changed**: a report read the names of objects that were gone. It is the build with phases, which is also the one that is played with at the moment.
 
 Differences that stay, and why: the red haze when the player is hurt, which fades between the two pictures; noise on television sets; far trees, hills and roofs that only ours shows; holes that only the game's picture has; smoke, fire and paint on walls behind glass and wire fences, as ours
