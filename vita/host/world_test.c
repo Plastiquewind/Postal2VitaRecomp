@@ -9,6 +9,7 @@
 #include "shim.h"
 #include "shaders.h"
 #include "world_test.h"
+#include "second_core.h"
 #include "objects.h"
 #ifdef WORLD_TEST
 #include <math.h>
@@ -590,6 +591,7 @@ static uint8_t large_known[PIECES];
 static struct { float plane[4], ball[4], corner[DOOR_CORNERS][3]; uint8_t behind, front, corners; } door[DOORS];
 static uint8_t ground_zone[16];
 static float open[ZONES_MOST][4];            /* the part of the picture through which a zone is seen */
+static float beyond[ZONES_MOST];             /* and how deep the nearest way into it lies */
 static uint8_t zone_seen[ZONES_MOST];
 static int zones_look(const world_camera *c)            /* 0: not known */
 {
@@ -600,7 +602,7 @@ static int zones_look(const world_camera *c)            /* 0: not known */
     if (!eye_zone || eye_zone >= ZONES_MOST || !doors || doors == DOORS) return 0;
     for (int k = 0; k < 3; ++k) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
     memset(seen, 0, ZONES_MOST);
-    seen[eye_zone] = 1; open[eye_zone][0] = open[eye_zone][1] = -1; open[eye_zone][2] = open[eye_zone][3] = 1;
+    seen[eye_zone] = 1; open[eye_zone][0] = open[eye_zone][1] = -1; open[eye_zone][2] = open[eye_zone][3] = 1; beyond[eye_zone] = 0;
     for (int again = 1, turns = 0; again; ++turns) {
         if (turns == 64) return 0;
         again = 0;
@@ -614,23 +616,37 @@ static int zones_look(const world_camera *c)            /* 0: not known */
                 if (depth < -r) continue;
                 memcpy(box, open[from], sizeof box);
                 float l[2] = {1e9f, 1e9f}, h[2] = {-1e9f, -1e9f};
+                /* What of it lies before the eye. Once a way with a corner beside or behind the eye counted as the whole picture, and a hill stuck out of a floor in Compound. */
                 uint32_t before = 0;
-                for (uint32_t k = 0; k < door[i].corners; ++k) {
-                    const float *const q = door[i].corner[k], deep = q[0] * v[2] + q[1] * v[6] + q[2] * v[10] + v[14];
-                    if (deep < 8) continue;             /* beside or behind the eye: the whole picture */
-                    ++before;
-                    for (int x = 0; x < 2; ++x) {
-                        const float at = c->projection[5 * x] * (q[0] * v[x] + q[1] * v[4 + x] + q[2] * v[8 + x] + v[12 + x]) / deep;
-                        if (at < l[x]) l[x] = at;
-                        if (at > h[x]) h[x] = at;
+                float nearest = 1e9f;
+                const uint32_t corners = door[i].corners;
+                for (uint32_t k = 0; k < corners; ++k) {
+                    const float *const q = door[i].corner[k], *const o = door[i].corner[(k + 1) % corners];
+                    const float deep = q[0] * v[2] + q[1] * v[6] + q[2] * v[10] + v[14], next = o[0] * v[2] + o[1] * v[6] + o[2] * v[10] + v[14];
+                    for (int cut = 0; cut < 2; ++cut) {         /* the corner itself, and where the edge to the next one comes near the eye */
+                        float at[3], far = deep;
+                        if (cut ? (deep < 1) == (next < 1) : deep < 1) continue;
+                        for (int x = 0; x < 3; ++x) at[x] = cut ? q[x] + (o[x] - q[x]) * (1 - deep) / (next - deep) : q[x];
+                        if (cut) far = 1;
+                        if (far < nearest) nearest = far;
+                        ++before;
+                        for (int x = 0; x < 2; ++x) {
+                            const float on = c->projection[5 * x] * (at[0] * v[x] + at[1] * v[4 + x] + at[2] * v[8 + x] + v[12 + x]) / far;
+                            if (on < l[x]) l[x] = on;
+                            if (on > h[x]) h[x] = on;
+                        }
                     }
                 }
-                if (before && before == door[i].corners) for (int x = 0; x < 2; ++x) {
+                if (corners && !before && fabsf(side) > 8) continue;
+                if (before && fabsf(side) > 8) for (int x = 0; x < 2; ++x) {        /* close to its plane: the whole picture */
                     if (l[x] - .01f > box[x]) box[x] = l[x] - .01f;
                     if (h[x] + .01f < box[2 + x]) box[2 + x] = h[x] + .01f;
                 }
                 if (box[0] >= box[2] || box[1] >= box[3]) continue;
-                if (!seen[to]) { seen[to] = 1; memcpy(open[to], box, sizeof box); again = 1; continue; }
+                if (!before || fabsf(side) <= 8) nearest = 0;
+                if (nearest < beyond[from]) nearest = beyond[from];
+                if (!seen[to]) { seen[to] = 1; memcpy(open[to], box, sizeof box); beyond[to] = nearest; again = 1; continue; }
+                if (nearest < beyond[to]) { beyond[to] = nearest; again = 1; }
                 for (int x = 0; x < 2; ++x) {
                     if (box[x] < open[to][x]) { open[to][x] = box[x]; again = 1; }
                     if (box[2 + x] > open[to][2 + x]) { open[to][2 + x] = box[2 + x]; again = 1; }
@@ -640,11 +656,22 @@ static int zones_look(const world_camera *c)            /* 0: not known */
     }
     return 1;
 }
-static int ground_hidden(const world_camera *c)
+static int ground_hidden(world_camera *c)               /* for no_ground */
 {
     if (!grounds || !zones_look(c)) return 0;
-    for (uint32_t i = 0; i < grounds; ++i) if (zone_seen[ground_zone[i]]) return 0;
-    return 1;
+#ifndef __vita__
+    if (getenv("P2_ZONES") && pair_due(d3d8_frames)) for (uint32_t i = 0; i < ZONES_MOST; ++i) if (zone_seen[i])
+        host_log("SEEN zone %u through %.2f %.2f to %.2f %.2f, the eye in %u\n", (unsigned)i, (double)open[i][0], (double)open[i][1], (double)open[i][2], (double)open[i][3], (unsigned)c->eye_zone);
+#endif
+    int seen = 0;
+    c->ground[0] = c->ground[1] = 1; c->ground[2] = c->ground[3] = -1; c->ground[4] = 1e9f;
+    for (uint32_t i = 0; i < grounds; ++i) if (zone_seen[ground_zone[i]]) {
+        const float *const part = open[ground_zone[i]];
+        seen = 1;
+        if (beyond[ground_zone[i]] < c->ground[4]) c->ground[4] = beyond[ground_zone[i]];
+        for (int x = 0; x < 2; ++x) { if (part[x] < c->ground[x]) c->ground[x] = part[x]; if (part[2 + x] > c->ground[2 + x]) c->ground[2 + x] = part[2 + x]; }
+    }
+    return !seen ? 1 : c->ground[0] > -1 || c->ground[1] > -1 || c->ground[2] < 1 || c->ground[3] < 1 ? 2 : 0;
 }
 /* The game draws smoke and fire, as all that may move, only when a zone is seen that it reaches into, and the ball around it lies in the part of the picture through which
  * that zone is seen. What is in no room is never drawn: a cloud of smoke in the first scene of Brewery. Behind zones_look. */
@@ -933,7 +960,7 @@ typedef struct { uint32_t actor, number, mesh, skin, place[6], size[7]; uint16_t
 static thing_kept thing[THINGS];
 static struct { uint32_t mesh, skin, first, count; float reach; } model[MODELS];
 static uint16_t model_piece[MODEL_PIECES];
-static struct { uint16_t model, lit, own; uint32_t ambient, in_view; float far, reach, world[16]; } shown[SHOWN];
+static struct shown_thing { uint16_t model, lit, own; uint32_t ambient, in_view; float far, reach, world[16]; } shown[SHOWN];
 static void puff_new(uint32_t actor);
 static void glow_new(uint32_t actor);
 static void passing_new(uint32_t actor);
@@ -1328,6 +1355,28 @@ static float far_from_eye(const float *ball, const float *eye)
 {
     const float x = ball[0] - eye[0], y = ball[1] - eye[1], z = ball[2] - eye[2];
     return x * x + y * y + z * z;
+}
+/* The game has smoke and fire on that list too. Here the game's own code draws them, after our picture is done. What lets something through, lies before smoke and was
+ * drawn already hides it: gratings and window panes write their depth. So what lies before smoke is held back and drawn in their turn between the clouds (held_draw).
+ * The smoke is where it was when it was last drawn, hence the larger balls. There are two lists: one is filled while the other is still drawn. */
+#define HELD 256u
+#define PUFFS_SEEN 256u
+static struct { float far; uint16_t of; uint8_t fixed; } held[2][HELD];
+static struct shown_thing held_thing[2][HELD];           /* movable ones, as they were */
+static uint32_t helds[2], held_filled, held_drawn;
+static float puff_ball[PUFFS_SEEN][4];
+static uint32_t puff_balls;
+static int before_smoke(const float *b, const float *eye, float far)
+{
+    const float d = sqrtf(far), a[3] = {b[0] - eye[0], b[1] - eye[1], b[2] - eye[2]};
+    for (uint32_t i = 0; i < puff_balls; ++i) {
+        const float *const q = puff_ball[i], r = 1.15f * q[3] + 16, away = far_from_eye(q, eye), e = sqrtf(away);
+        if (away * 1.1f < far) continue;
+        if (d <= b[3] || e <= r) return 1;
+        const float k = d / e, x = a[0] - k * (q[0] - eye[0]), y = a[1] - k * (q[1] - eye[1]), z = a[2] - k * (q[2] - eye[2]), near = 1.25f * (b[3] + k * r);
+        if (x * x + y * y + z * z < near * near) return 1;
+    }
+    return 0;
 }
 static int farthest_first(const void *a, const void *b) { const float x = *(const float *)a, y = *(const float *)b; return x < y ? 1 : x > y ? -1 : 0; }
 static void thing_show(const thing_kept *t, uint32_t scene)
@@ -1993,18 +2042,32 @@ static void through_sort(const world_camera *c, const float *eye)
     uint32_t of = UNKNOWN;
     int lets = 0;
     throughs = 0;
+    held_filled ^= 1; helds[held_filled] = 0;
     for (uint32_t i = 0; i < panes; ++i) {
         const float *const b = pane[i].ball;
         if (!in_picture(c, b[0] - eye[0], b[1] - eye[1], b[2] - eye[2], b[3])) continue;
-        through[throughs].far = far_from_eye(b, eye); through[throughs].of = (uint16_t)i; through[throughs++].fixed = 1;
+        const float far = far_from_eye(b, eye);
+        if (puff_balls && helds[held_filled] < HELD && before_smoke(b, eye, far)) {
+            held[held_filled][helds[held_filled]].far = far; held[held_filled][helds[held_filled]].fixed = 1; held[held_filled][helds[held_filled]++].of = (uint16_t)i;
+            continue;
+        }
+        through[throughs].far = far; through[throughs].of = (uint16_t)i; through[throughs++].fixed = 1;
     }
     for (uint32_t i = 0; i < shown_things; ++i) {
         const uint32_t m = shown[i].model;
         if (m != of) { of = m; lets = 0; for (uint32_t k = 0; k < model[m].count; ++k) lets |= stage_of(&all->piece[model_piece[model[m].first + k]]) != 0; }
         if (!lets) continue;
+        const float ball[4] = {shown[i].world[12], shown[i].world[13], shown[i].world[14], shown[i].reach};
+        if (puff_balls && helds[held_filled] < HELD && before_smoke(ball, eye, shown[i].far)) {
+            const uint32_t h = helds[held_filled]++;
+            held_thing[held_filled][h] = shown[i]; held_thing[held_filled][h].in_view = 1;
+            held[held_filled][h].far = shown[i].far; held[held_filled][h].fixed = 0; held[held_filled][h].of = (uint16_t)h;
+            continue;
+        }
         through[throughs].far = shown[i].far; through[throughs].of = (uint16_t)i; through[throughs++].fixed = 0;
     }
     qsort(through, throughs, sizeof *through, farthest_first);
+    qsort(held[held_filled], helds[held_filled], sizeof **held, farthest_first);
 }
 static uint32_t last_one, last_at, lists_packed;      /* the last object in the game's list, and where it was */
 /* What the second core will draw of them. */
@@ -2377,17 +2440,47 @@ static uint32_t lamps_list(uint32_t a, uint32_t scene, const float *ball)
     for (uint32_t i = 0; i < n; ++i) { link[i][0] = found[i]; link[i][1] = i + 1 < n ? ADDRESS(link[i + 1]) : 0; }
     return n ? ADDRESS(link[0]) : 0;
 }
-void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
+/* The game draws only what is in its view. Someone behind a wall or half behind the frame of a door was not learnt then, and the next try came later and later, so that he
+ * stayed invisible for up to a minute when he stepped out. Now the game's own function draws here what it left out, with nothing shown of it. */
+void world_test_learn_unseen(uint32_t scene, uint32_t to)
 {
-    static uint32_t record[256][0x24] __attribute__((aligned(16)));
-    static uint32_t frames, drawn, most, lamps_added;
-    static uint64_t time;
-    const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx, objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
-    const uint64_t began = host_ticks_us();
-    struct { float depth; uint32_t record; } list[256], x;
-    const float *v = c->view, end = c->fog.end > 0 ? c->fog.end : 65536;
+    static uint32_t record[0x24] __attribute__((aligned(16)));
+    const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;
+    const d3d_surface *const before = muted;
+    uint32_t n = 0;
+    if (!ready || (!learning && !body_learning)) return;
+    second_core_wait();
+    world_test_mute(1);
+    for (uint32_t i = 0; i < body_learning + learning; ++i) {
+        const int is_body = i < body_learning;
+        if (is_body ? body[body_learnt[i].body].passes != 0 : learnt[i - body_learning].count != 0) continue;
+        uint32_t a = is_body ? body_learnt[i].who : thing[learnt[i - body_learning].thing].actor;
+        g_ecx = ADDRESS(record); guest_call(DRAWN_ACTOR, 1, &a, 1);
+        const uint32_t turned = 0.0f > MEMF(scene + 0x1B4) * MEMF(ADDRESS(record) + 0x44), with[3] = {scene, lamps_list(a, scene, (const float *)(const void *)&record[0x64 / 4]), to};
+        g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
+        g_ecx = to; guest_call(MEM32(MEM32(to) + SET_CULLING), 1, &turned, 1);
+        g_ecx = ADDRESS(record); guest_call(OBJECT_DRAW, 3, with, 1);
+        g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
+        second_core_wait();
+        ++n;
+    }
+    muted = before;
+    if (n) host_log("WORLD frame %u: %u drawn to learn them that the game left out\n", (unsigned)frame_number, (unsigned)n);
+    g_eax = eax; g_ecx = ecx; g_edx = edx;
+}
+static void held_draw(uint32_t which);          /* from the first 16 bits to the last, on the renderer's core */
+static struct smoke { float far; uint32_t record; } smoke[PUFFS_SEEN];
+/* The smoke and fire in the picture, the farthest first. */
+static uint32_t smoke_find(uint32_t scene, const world_camera *c)
+{
+    static uint32_t record[PUFFS_SEEN][0x24] __attribute__((aligned(16)));
+    const uint32_t objects = MEM32(GOBJECTS), last = MEM32(GOBJECTS + 4);
+    const float *const v = c->view, end = c->fog.end > 0 ? c->fog.end : 65536;
+    struct smoke x;
+    float eye[3];
     uint32_t n = 0, zones = 2;
-    for (uint32_t i = 0; i < puffs && (n < 256 || !full(12, "smoke in one picture")); ++i) {
+    for (int k = 0; k < 3; ++k) eye[k] = -(v[12] * v[4 * k] + v[13] * v[4 * k + 1] + v[14] * v[4 * k + 2]);
+    for (uint32_t i = 0; i < puffs && (n < PUFFS_SEEN || !full(12, "smoke in one picture")); ++i) {
         const uint32_t a = puff[i].actor;
         if (puff[i].number >= last || MEM32(objects + 4 * puff[i].number) != a || MEM32(a + of.gone) & of.gone_bit) { puff[i--] = puff[--puffs]; continue; }
         if (MEM32(a + of.hidden) & of.hidden_bit || !is_puff(a)) continue;
@@ -2415,20 +2508,36 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
 #endif
         if (zones && !in_seen_zone(a, MEM32(scene + 0x1BC), c, ball)) continue;
         /* what is not see-through, as a pool of something thick, comes before all smoke */
-        list[n].depth = record[n][0x7C / 4] ? depth : 1e30f; list[n].record = ADDRESS(record[n]); ++n;
+        smoke[n].far = record[n][0x7C / 4] ? far_from_eye(ball, eye) : 1e30f; smoke[n].record = ADDRESS(record[n]); ++n;
     }
-    for (uint32_t i = 1; i < n; ++i) { uint32_t k = i; for (x = list[i]; k && list[k - 1].depth < x.depth; --k) list[k] = list[k - 1]; list[k] = x; }
+    puff_balls = n;
+    for (uint32_t i = 0; i < n; ++i) memcpy(puff_ball[i], GPTR(smoke[i].record + 0x64), 16);
+    for (uint32_t i = 1; i < n; ++i) { uint32_t k = i; for (x = smoke[i]; k && smoke[k - 1].far < x.far; --k) smoke[k] = smoke[k - 1]; smoke[k] = x; }
+    return n;
+}
+void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
+{
+    static uint32_t frames, drawn, most, lamps_added;
+    static uint64_t time;
+    const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;
+    const uint64_t began = host_ticks_us();
+    const uint32_t n = smoke_find(scene, c), holds = helds[held_drawn];
+    uint32_t let = 0;
     {
         g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
         camera_set(to, 1, c->view); camera_set(to, 2, c->projection);
         marks_show(scene, to, c);
         for (uint32_t i = 0; i < n; ++i) {
-            const uint32_t turned = 0.0f > MEMF(scene + 0x1B4) * MEMF(list[i].record + 0x44), a[3] = {scene, MEM8(MEM32(list[i].record) + DRAWN_AS) == SPRITE ? 0 : lamps_list(MEM32(list[i].record), scene, GPTR(list[i].record + 0x64)), to};
+            const uint32_t first = let;
+            while (let < holds && held[held_drawn][let].far > smoke[i].far) ++let;
+            if (let > first) second_core_run(held_draw, first << 16 | let);
+            const uint32_t turned = 0.0f > MEMF(scene + 0x1B4) * MEMF(smoke[i].record + 0x44), a[3] = {scene, MEM8(MEM32(smoke[i].record) + DRAWN_AS) == SPRITE ? 0 : lamps_list(MEM32(smoke[i].record), scene, GPTR(smoke[i].record + 0x64)), to};
             g_ecx = to; guest_call(MEM32(MEM32(to)), 0, NULL, 1);
             g_ecx = to; guest_call(MEM32(MEM32(to) + SET_CULLING), 1, &turned, 1);
-            g_ecx = list[i].record; guest_call(OBJECT_DRAW, 3, a, 1);
+            g_ecx = smoke[i].record; guest_call(OBJECT_DRAW, 3, a, 1);
             g_ecx = to; guest_call(MEM32(MEM32(to) + 4), 0, NULL, 1);
         }
+        if (let < holds) second_core_run(held_draw, let << 16 | holds);
 #ifndef __vita__
         MEM32(GLOWS + 0x410) = 0;           /* the game's own scene of this frame has filled the list */
         for (uint32_t i = 0; i < 64; ++i) MEM32(GLOWS + 0x304 + 4 * i) = 0;
@@ -2446,7 +2555,7 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
 #ifndef __vita__
     uint32_t near = 0;
     for (uint32_t i = 0; i < puffs; ++i) near += !(MEM32(puff[i].actor + of.hidden) & of.hidden_bit);
-    host_log("WORLD particles: %u known, %u not hidden, %u drawn; camera %g %g %g\n", (unsigned)puffs, (unsigned)near, (unsigned)n, (double)v[12], (double)v[13], (double)v[14]);
+    host_log("WORLD particles: %u known, %u not hidden, %u drawn; camera %g %g %g\n", (unsigned)puffs, (unsigned)near, (unsigned)n, (double)c->view[12], (double)c->view[13], (double)c->view[14]);
 #endif
     g_eax = eax; g_ecx = ecx; g_edx = edx;
     drawn += n; time += host_ticks_us() - began;
@@ -2490,7 +2599,10 @@ void world_test_scene(world_camera *c, uint32_t scene)
     if (!ready && !things_noted) things_note(level);         /* whether this is the frame that shows the whole level, only the second core knows */
     world_camera_of(c, scene);
     moves_now(level);
-    c->no_ground = ready && pieces && ground_hidden(c);
+    c->no_ground = ready && pieces ? ground_hidden(c) : 0;
+#ifndef __vita__
+    if (ready && pieces && pair_due(d3d8_frames)) smoke_find(scene, c);          /* the smoke of this very picture */
+#endif
     if (ready && pieces) { things_copy(level, c, scene); mirrors_look(c, MEM32(MEM32(scene + 4) + 0x30)); }
     g_eax = eax; g_ecx = ecx; g_edx = edx;
 }
@@ -2586,7 +2698,7 @@ void world_test_forget(void)
     last_one = 0;
     ranges = 0; memset(range_of, 0, sizeof range_of);
     things = models = model_pieces = shown_things = things_noted = level_noted = learning = puffs = lamp_glows = 0;
-    memset(known, 0, sizeof known); memset(own_lamps, 0, sizeof own_lamps); memset(maybe_known, 0, sizeof maybe_known); maybes = passing_count = 0; panes = pane_pieces = throughs = 0; memset(in_pane, 0, sizeof in_pane);
+    memset(known, 0, sizeof known); memset(own_lamps, 0, sizeof own_lamps); memset(maybe_known, 0, sizeof maybe_known); maybes = passing_count = 0; panes = pane_pieces = throughs = puff_balls = helds[0] = helds[1] = 0; memset(in_pane, 0, sizeof in_pane);
     folks = bodies = seens = bones_used = shapes = body_learning = 0;
     memset(asks, 0, sizeof asks); memset(ask_drawn, 0, sizeof ask_drawn); memset(behind, 0, sizeof behind);
     folk_next = folk_before = thing_next = thing_before = 0;
@@ -2626,26 +2738,26 @@ static int is_mirrored(const float *m)
     return m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]) < 0;
 }
 /* Objects with one model, from `i` to before `next`. `over`: the parts that lie over others or let something through, else those that hide. */
-static void draw_some(const float *v, const float *projection, const world_fog *fog, const d3d_state *whole, int over, uint32_t i, uint32_t next)
+static void draw_some(const float *v, const float *projection, const world_fog *fog, const d3d_state *whole, int over, const struct shown_thing *i, const struct shown_thing *next)
 {
     static d3d_state s;
-    const uint32_t m = shown[i].model;
+    const uint32_t m = i->model;
     for (uint32_t k = 0; k < model[m].count; ++k) {
         const piece *p = &all->piece[model_piece[model[m].first + k]];
         int taken = 0;
         if ((stage_of(p) != 0) != over) continue;
-        for (uint32_t t = i; t < next; ++t) {
-            if (!shown[t].in_view) continue;
+        for (const struct shown_thing *t = i; t < next; ++t) {
+            if (!t->in_view) continue;
             if (!taken) {
                 if (!take_look(&s, p->look, v, projection, fog, whole)) break;
                 for (int q = 0; q < D3D_STREAMS; ++q) s.stream[q].buffer = p->stream[q];
                 s.indices = p->indices; s.base_vertex = p->base;
                 taken = 1;
             }
-            memcpy(s.world, shown[t].world, 64);
-            s.render[RS_AMBIENT] = shown[t].ambient;
-            if (s.render[RS_CULL] != 1) s.render[RS_CULL] = is_mirrored(shown[t].world) ? 3 : 2;
-            const uint32_t lit = shown[t].lit, own = shown[t].own, lamps = own ? own_lamps[own - 1].count : lit ? all->lit[lit - 1].count : 0;
+            memcpy(s.world, t->world, 64);
+            s.render[RS_AMBIENT] = t->ambient;
+            if (s.render[RS_CULL] != 1) s.render[RS_CULL] = is_mirrored(t->world) ? 3 : 2;
+            const uint32_t lit = t->lit, own = t->own, lamps = own ? own_lamps[own - 1].count : lit ? all->lit[lit - 1].count : 0;
             const d3d_light *const lamp = own ? own_lamps[own - 1].lamp : all->lit[lit ? lit - 1 : 0].lamp;
             for (uint32_t q = 0; q < LAMPS; ++q) { s.light_on[q] = q < lamps; if (q < lamps) s.light[q] = lamp[q]; }
             s.version.shaders = s.version.vertex = s.version.fragment = ++version;
@@ -2669,7 +2781,7 @@ static void draw_things(const float *v, const float *projection, const world_fog
     for (uint32_t i = 0, next; i < shown_things; i = next) {        /* sorted by model */
         const uint32_t m = shown[i].model;
         for (next = i; next < shown_things && shown[next].model == m; ++next) { }
-        draw_some(v, projection, fog, whole, 0, i, next);
+        draw_some(v, projection, fog, whole, 0, shown + i, shown + next);
     }
     things_time += host_ticks_us() - began;
 }
@@ -2876,6 +2988,34 @@ static uint32_t flash_on(d3d_state *s, uint32_t n)
     return lit;
 }
 static const world_camera *seen_from;       /* the picture that is being drawn */
+/* Whether the box around a part of the ground reaches into the part of the picture through which its zone is seen. In a dining room of Compound the zone outside is seen through
+ * an opening below the ceiling, and a hill under the house stuck out of the floor. */
+static int ground_in_sight(uint32_t i, const float *v, const float *projection, const float *part)
+{
+    const float *const ball[6] = {&all->ball[4][i], &all->ball[5][i], &all->ball[6][i], &all->ball[7][i], &all->ball[8][i], &all->ball[9][i]};
+    float deepest = v[14];
+    for (int k = 0; k < 3; ++k) deepest += v[4 * k + 2] * *ball[k] + fabsf(v[4 * k + 2]) * *ball[3 + k];
+    if (deepest < part[4]) return 0;
+    for (int side = 0; side < 4; ++side) {
+        const int x = side & 1;
+        const float sign = side < 2 ? 1 : -1;       /* sign * (size * across - limit * depth) has to be above 0 somewhere in the box */
+        float most = sign * (projection[5 * x] * v[12 + x] - part[side] * v[14]);
+        for (int k = 0; k < 3; ++k) {
+            const float by = sign * (projection[5 * x] * v[4 * k + x] - part[side] * v[4 * k + 2]);
+            most += by * *ball[k] + fabsf(by) * *ball[3 + k];
+        }
+        if (most < 0) return 0;
+        /* A large box around the eye gets through that. What is seen lies beyond the way into the zone, where the limit is at least this far from the middle. */
+        if (sign * part[side] <= 0) continue;
+        most = sign * (projection[5 * x] * v[12 + x] - part[side] * part[4]);
+        for (int k = 0; k < 3; ++k) {
+            const float by = projection[5 * x] * v[4 * k + x];
+            most += sign * by * *ball[k] + fabsf(by) * *ball[3 + k];
+        }
+        if (most < 0) return 0;
+    }
+    return 1;
+}
 static uint32_t draw_view(const float *v, const float *projection, const world_fog *fog, const uint16_t *only, uint32_t from, uint32_t count, const d3d_state *whole)
 {
     static d3d_state s;
@@ -2895,7 +3035,11 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
         if (side * a - depth > r * la || up * b - depth > r * lb) continue;
         if (no_ground && !only && all->piece[i].indices == &own_indices && all->ball[7][i] != NO_BOX) {
             const float *const m = all->world[all->piece[i].place];
-            if (m[12] == 0 && m[13] == 0 && m[14] == 0) continue;           /* a part of the ground */
+#ifndef __vita__
+            if (getenv("P2_GROUND") && m[12] == 0 && m[13] == 0 && m[14] == 0) host_log("GROUND ours %d, piece %u, box %.0f %.0f %.0f half %.0f %.0f %.0f\n", no_ground == 1 ? 0 : ground_in_sight(i, v, projection, seen_from->ground), (unsigned)i,
+                (double)all->ball[4][i], (double)all->ball[5][i], (double)all->ball[6][i], (double)all->ball[7][i], (double)all->ball[8][i], (double)all->ball[9][i]);
+#endif
+            if (m[12] == 0 && m[13] == 0 && m[14] == 0 && (no_ground == 1 || !ground_in_sight(i, v, projection, seen_from->ground))) continue;       /* a part of the ground */
         }
         /* The game leaves out a mesh or a part of the ground once its box lies behind the end of the fog. */
         if (all->ball[4][i] * v[2] + all->ball[5][i] * v[6] + all->ball[6][i] * v[10] + v[14]
@@ -2911,6 +3055,15 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
         if (p->look != look) {
             look = p->look; place = ~0u; flashed = 0;
             there = take_look(&s, look, v, projection, fog, whole);
+#ifndef __vita__
+            if (getenv("P2_PIECE") && look == all->piece[atoi(getenv("P2_PIECE"))].look) {       /* a test: why a piece is not in the picture */
+                host_log("PIECE look %u, there %d, is drawn for piece %u\n", (unsigned)look, there, (unsigned)in_view[k]);
+                for (int i = 0; i < D3D_STAGES; ++i) if (((const d3d_state *)(const void *)all->look[look])->texture[i]) {
+                    const d3d_texture *const t = ((const d3d_state *)(const void *)all->look[look])->texture[i];
+                    host_log("PIECE   stage %d: texture %p, %s, now %p, %u x %u\n", i, (const void *)t, stands_in(t) ? "a stand-in" : "its own", (const void *)s.texture[i], s.texture[i] ? (unsigned)s.texture[i]->width : 0, s.texture[i] ? (unsigned)s.texture[i]->height : 0);
+                }
+            }
+#endif
             if (!there) continue;
         }
         if (p->place != place) {
@@ -2928,6 +3081,10 @@ static uint32_t draw_view(const float *v, const float *projection, const world_f
             if (q->low + q->used > end_of) end_of = q->low + q->used;
         }
         const d3d_draw d = {p->primitive, triangles, p->first, p->indices->data, p->indices->o.format == F_INDEX32 ? 4 : 2, NULL, 0, low, end_of - low};
+#ifndef __vita__
+        if (getenv("P2_PIECE") && in_view[first_of] <= atoi(getenv("P2_PIECE")) && in_view[k] >= atoi(getenv("P2_PIECE")))
+            host_log("PIECE drawn: pieces %u to %u, %u triangles from %u, corners %u to %u, cull %u, base %u\n", (unsigned)in_view[first_of], (unsigned)in_view[k], (unsigned)triangles, (unsigned)p->first, (unsigned)low, (unsigned)end_of, (unsigned)s.render[RS_CULL], (unsigned)s.base_vertex);
+#endif
         gpu_draw(&s, &d);
 #ifdef __vita__
         const uint32_t cut_before = cuts;
@@ -2956,10 +3113,31 @@ static void draw_through(const float *v, const float *projection, const world_fo
         if (n) { sums.draws += draw_view(v, projection, fog, some, 0, n, whole); n = 0; }
         uint32_t next = i + 1;
         while (next < throughs && !through[next].fixed && through[next].of == through[next - 1].of + 1 && shown[through[next].of].model == shown[of].model) ++next;
-        draw_some(v, projection, fog, whole, 1, of, of + next - i);
+        draw_some(v, projection, fog, whole, 1, shown + of, shown + of + next - i);
         i = next - 1;
     }
     if (n) sums.draws += draw_view(v, projection, fog, some, 0, n, whole);
+}
+static void held_draw(uint32_t which)
+{
+    static uint16_t some[PIECES];
+    static d3d_state whole;
+    const world_camera *const c = seen_from;
+    uint32_t n = 0;
+    if (!ready || !pieces || !c || !d3d8_state.target) return;
+    whole.target = d3d8_state.target; whole.depth = d3d8_state.depth;
+    whole.viewport.width = whole.target->texture->width; whole.viewport.height = whole.target->texture->height; whole.viewport.far = 1;
+    for (uint32_t i = which >> 16; i < (which & 0xFFFF); ++i) {
+        const uint32_t of = held[held_drawn][i].of;
+        if (!held[held_drawn][i].fixed) {
+            const struct shown_thing *const t = &held_thing[held_drawn][of];
+            if (n) { sums.draws += draw_view(c->view, c->projection, &c->fog, some, 0, n, &whole); n = 0; }
+            draw_some(c->view, c->projection, &c->fog, &whole, 1, t, t + 1);
+            continue;
+        }
+        memcpy(some + n, pane_piece + pane[of].first, 2 * pane[of].count); n += pane[of].count;
+    }
+    if (n) sums.draws += draw_view(c->view, c->projection, &c->fog, some, 0, n, &whole);
 }
 /* Whether wall a lies behind wall b: b is wholly on the eye's side of a's plane, and a not on the eye's side of b's. */
 static int on_eyes_side(const piece *of, const piece *what, const float *eye)
@@ -3024,6 +3202,7 @@ void world_test_draw_all(const world_camera *c)
     draw_asked(c->view, c->projection, &whole);
 #endif
     sums.draws += draw_view(c->view, c->projection, &c->fog, NULL, split, fixed_pieces - split, &whole);
+    held_drawn = held_filled;
     draw_through(c->view, c->projection, &c->fog, &whole);
     draw_people(c->view, c->projection, &c->fog, &whole, 1);
     const uint64_t took = host_ticks_us() - began;
@@ -3149,6 +3328,12 @@ static void tell_state(const char *who, const d3d_state *s)
 /* With P2_WHO_AT: which of the game's own draws cover that point, in their order. */
 static void tell_covering(const d3d_state *s, const d3d_draw *d)
 {
+    if (getenv("P2_GROUND") && ready && pair_due(d3d8_frames)) for (uint32_t k = 0; k < pieces; ++k) {        /* a test: which parts of the ground the game draws */
+        const piece *const q = &all->piece[k];
+        if (q->indices != &own_indices || all->ball[7][k] == NO_BOX || q->stream[0] != s->stream[0].buffer || q->base != s->base_vertex || d->low != q->low || d->used != q->used) continue;
+        host_log("GROUND the game draws piece %u, box %.0f %.0f %.0f half %.0f %.0f %.0f\n", (unsigned)k, (double)all->ball[4][k], (double)all->ball[5][k], (double)all->ball[6][k], (double)all->ball[7][k], (double)all->ball[8][k], (double)all->ball[9][k]);
+        break;
+    }
     static uint32_t frame, number;
     float px, py;
     if (!ready || !pair_due(d3d8_frames) || !getenv("P2_WHO_AT") || sscanf(getenv("P2_WHO_AT"), "%f,%f", &px, &py) != 2) return;
@@ -3413,6 +3598,12 @@ static void who_is_at(const world_camera *c, uint32_t scene)
         }
     }
 }
+/* For a test: the game's picture without our own parts of the walk through a scene, to tell whether the game or the port leaves something out. */
+__attribute__((constructor)) static void originals(void)
+{
+    extern int scene_walk_original, drawn_objects_original, scene_objects_as_before;
+    if (getenv("P2_ORIGINAL")) scene_walk_original = drawn_objects_original = scene_objects_as_before = 1;
+}
 static int pair_due(uint32_t frame)
 {
     const char *every = getenv("P2_PAIR") ? strchr(getenv("P2_PAIR"), ',') : NULL;
@@ -3427,11 +3618,12 @@ void __wrap_sub_984774B0(void)
     if (!MEM32(scene + 8)) { if (getenv("P2_KEEP_MARKS")) marks_stay(); world_test_marks_drawn(scene, ready); world_test_scene(&of_scene, scene); }
     __real_sub_984774B0();
     if (MEM32(scene + 8)) return;
-    second_core_wait(); world_test_learnt();
+    world_test_learn_unseen(scene, to); second_core_wait(); world_test_learnt();
     if (ready && pair_due(d3d8_frames)) {
         pair_save("game");
         if (getenv("P2_WHO")) who_is_there(&of_scene, scene);
         who_is_at(&of_scene, scene);
+        textures_load(); world_test_draw_all(&of_scene);          /* the first time asks for textures that were never in view */
         textures_load(); world_test_draw_all(&of_scene); pair_save("bare");
         world_test_particles(scene, to, &of_scene); second_core_wait(); pair_save("ours");
     }

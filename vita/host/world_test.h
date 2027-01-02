@@ -3,8 +3,8 @@
 #include "d3d8.h"
 #ifdef WORLD_TEST
 typedef struct { uint32_t color; float start, end; } world_fog;                         /* end 0: none */
-typedef struct { float view[16], projection[16], sky_view[16], sky_at[3]; world_fog fog, sky_fog; int sky, no_ground, ranged; float viewer[3]; uint32_t eye_zone, tags, tag[32]; } world_camera;
-/* no_ground: its zone is not seen from here; viewer: from where the game measures how far objects are, if it does (ranged); tag: objects that this zone leaves out */
+typedef struct { float view[16], projection[16], sky_view[16], sky_at[3]; world_fog fog, sky_fog; float ground[5]; int sky, no_ground, ranged; float viewer[3]; uint32_t eye_zone, tags, tag[32]; } world_camera;
+/* no_ground: its zone is not seen from here (1), or only through this part of the picture, from left and below to right and above, and from this depth on (2); viewer: from where the game measures how far objects are, if it does (ranged); tag: objects that this zone leaves out */
 void world_test_scene(world_camera *c, uint32_t scene);    /* from a FLevelSceneNode: the camera, and what moves; for the game's thread */
 extern uint32_t d3d8_frames;
 void world_test_draw(const d3d_state *s, const d3d_draw *d);
@@ -24,6 +24,7 @@ void world_test_particles(uint32_t scene, uint32_t renderer, const world_camera 
 const world_camera *world_test_camera(void);              /* of the world in the picture */
 int world_test_learning(void);              /* the game has to draw this frame itself, once world_test_scene was called */
 int world_test_mirror(void);                /* a mirror is in view: the game draws the whole picture, as there are no reflections here */
+void world_test_learn_unseen(uint32_t scene, uint32_t renderer);      /* behind the game's drawing: what it was to draw and left out */
 void world_test_learnt(void);               /* and has done so */
 /* The game walks through its scene only so that objects become known: what it draws on the picture between these two calls is looked at, but not drawn. The world in the
  * picture was made with the camera of the update before; the game's own drawing would be ahead of it by one, and the next picture the same once more. */

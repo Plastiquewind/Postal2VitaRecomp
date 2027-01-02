@@ -8,6 +8,7 @@ extern uint32_t second_core_off;            /* set: the game's thread draws, fro
 extern uint32_t second_core_on;             /* between the start and the end of a drawing */
 extern uint32_t second_core_trails;         /* after it, while the renderer still ends that drawing */
 void second_core_wait(void);
+void second_core_run(void (*what)(uint32_t), uint32_t with);      /* a function of the host, in its turn among the renderer's calls */
 /* What the renderer is given in place of the engine's vertices and indices: it answers as they would. */
 typedef struct {
     uint32_t table, real;                   /* methods; the engine's object */

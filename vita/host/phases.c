@@ -250,7 +250,7 @@ void phases_command(const char *command)
 #ifdef WORLD_TEST
     if (!strncmp(command, "loud ", 5)) { learns_loud = atoi(command + 5); return; }
     if (!strncmp(command, "learn ", 6)) { extern int world_test_learn_every; world_test_learn_every = atoi(command + 6); return; }
-    if (!strncmp(command, "compare ", 8)) { extern void survey_compare(int); survey_compare(atoi(command + 8)); return; }     /* survey.c */
+    if (!strncmp(command, "compare ", 8)) { extern void survey_compare(int, int); int places = 0, from = 0; sscanf(command + 8, "%d %d", &places, &from); survey_compare(places, from); return; }     /* survey.c */
     if (!strncmp(command, "poses ", 6)) { extern int world_test_poses; world_test_poses = atoi(command + 6); return; }
 #endif
     if (!strncmp(command, "trial ", 6)) { trial = atoi(command + 6); return; }
@@ -963,6 +963,7 @@ static void run(int part, recomp_func_t original)
             scene_smallest = 0;
             if (quiet && main_scene) { second_core_wait(); world_test_mute(1); world_test_marks_drawn(scene, 0); }       /* the draws run on another core, later */
             original();
+            if (main_scene) world_test_learn_unseen(scene, renderer);
             if (quiet && main_scene) { second_core_wait(); world_test_mute(0); world_test_marks_drawn(scene, 1); world_test_particles(scene, renderer, world_test_camera()); }
             scene_smallest = smallest;
             return;

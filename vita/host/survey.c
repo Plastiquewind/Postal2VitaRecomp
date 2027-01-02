@@ -13,7 +13,7 @@ void phases_way(int ours);                  /* phases.c */
 void gpu_keep(int which);                   /* gxm.c */
 uint32_t gpu_kept_differ(uint32_t box[4]);
 void gpu_kept_write(uint32_t number);
-void survey_compare(int places);
+void survey_compare(int places, int from);
 #endif
 
 #if defined(PHASES) || !defined(__vita__)
@@ -272,7 +272,8 @@ static void tour_frame(void)
  * game's picture and then ours, 480 x 272. The fog ends at 60 m in both, without dissolving. */
 enum { PLACES_MOST = 400, WAYS = 4, LEARN = 34, HOLD = 7, KEPT = 120 };
 static int compare;
-void survey_compare(int places) { compare = places; }
+static uint32_t compare_from;                /* the first place to look at: a check goes on behind the place where the player died */
+void survey_compare(int places, int from) { compare = places; compare_from = from > 0 ? (uint32_t)from : 0; }
 static void pause_game(int yes)
 {
     static uint32_t pauser, info;
@@ -290,7 +291,7 @@ static void compare_frame(void)
         uint32_t count;
         stops = find_stops(stop, (uint32_t)(compare < PLACES_MOST ? compare : PLACES_MOST), &count);
         host_log("COMPARE begins: %u places of %u\n", (unsigned)stops, (unsigned)count);
-        compare = -1; number = kept = bad = 0; compared_in = level; fog_fixed = 4800; gpu_no_fade = 1;
+        compare = -1; kept = bad = 0; number = (compare_from < stops ? compare_from : stops) * WAYS * (LEARN + 3 * HOLD); compared_in = level; fog_fixed = 4800; gpu_no_fade = 1;
         phases_way(1);
     }
     const uint32_t step = number % (LEARN + 3 * HOLD), view = number / (LEARN + 3 * HOLD);

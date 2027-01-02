@@ -93,7 +93,7 @@ void sub_9805B810(void);                    /* ULinkerLoad::Seek */
 enum {
 #define NUMBER(name, words) OP_##name,
     PLAIN(NUMBER) SPECIAL(NUMBER)
-    OPS, OP_SKIP = OPS, OP_REST, OP_UNLOCK, OP_PRESENT
+    OPS, OP_SKIP = OPS, OP_REST, OP_UNLOCK, OP_PRESENT, OP_RUN
 };
 static const struct { recomp_func_t fn; uint32_t words; const char *name; } methods[OPS] = {
 #define METHOD(name, words) {sub_##name, words, #name},
@@ -315,6 +315,7 @@ static __attribute__((noinline)) void work(void)
         if (op < OPS) call(record);
         else if (op == OP_UNLOCK) call_device(UNLOCK, record);
         else if (op == OP_PRESENT) call_device(PRESENT, record);
+        else if (op == OP_RUN) ((void (*)(uint32_t))(uintptr_t)record[2])(record[3]);
         here += record[0];
         if (op == OP_REST) counts.busy += host_ticks_us() - started;
         __atomic_store_n(&done.value, here, __ATOMIC_RELEASE);
@@ -436,6 +437,13 @@ void second_core_wait(void)
 {
     if (!ON_MAIN_PROCESSOR || in_direct) return;
     if (second_core_trails) join(); else drain();
+}
+void second_core_run(void (*what)(uint32_t), uint32_t with)
+{
+    if (!second_core_on || in_direct || !ON_MAIN_PROCESSOR) { second_core_wait(); what(with); return; }
+    uint32_t *const record = begin(OP_RUN, 8);
+    record[0] = (uint32_t)(uintptr_t)what; record[1] = with;
+    end();
 }
 
 static uint32_t ask(uint32_t object, uint32_t method) { g_ecx = object; return guest_call(MEM32(MEM32(object) + method), 0, NULL, 1); }

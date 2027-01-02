@@ -1549,9 +1549,11 @@ It finds only what the two show differently: a hole that the graphics chip makes
 | `parcelcenter`, 440 | 24 differ | 20, then 23 differ; the largest are noise on television sets |
 | `Church`, 440 | 40 differ | 24 differ |
 | `Junkyard`, 257: the player is crushed at place 64 | 218 differ | 26 differ |
-| `Napalm`, 440 | 15 differ, before the moving textures were fixed | |
-| `Brewery`, 137: the player dies in a fight | 11 differ, before smoke and the number of people were fixed | |
-| `Compound`, 176: the player dies in a fight | 22 differ, before smoke was fixed | |
+| `Napalm`, 440 | 15 differ, before the moving textures were fixed | 13 differ, at most 286 pixels |
+| `Brewery`, 137: the player dies in a fight | 11 differ, before smoke and the number of people were fixed | 24 of 437; from place 59 on the game's map page covered most of the picture, so those places were hardly checked |
+| `Compound`, 176: the player dies in a fight | 22 differ, before smoke was fixed | 8 of 440, before the ground and the hidden people below were fixed |
+| `suburbs-3`, 440 | 13 differ | 9 differ, before windows before smoke were fixed |
+| `suburbs-1`, 440 | | 6 differ, with all that is below |
 
 What was wrong, and what was done:
 
@@ -1590,6 +1592,13 @@ What was wrong, and what was done:
 - **Smoke and fire were drawn that the game leaves out.** The game goes from room to room and never draws what is in none; ours asked only whether it is in the picture. Now effects, movable things and people that are in no
   room are left out, and effects also when no zone that they reach into is seen. 57,338 pixels of the first scene of `Brewery` differed on the PC, now none.
 - **Room for 48 people and heads in a picture** was too little for a fight in `Brewery`, so some were missing. There is room for 160 now.
+- **People stayed invisible for up to a minute.** What someone looks like is learnt from the game's own drawing. The game leaves out who is behind a wall, and the next try came later and later; someone half behind the
+  frame of a door counted as hidden. Now the game's function draws those too, and nothing of it is shown (`world_test_learn_unseen`). In `suburbs-1` on the Vita no try failed any more.
+- **Smoke and fire behind windows and gratings** lay on top of the glass or were missing, as all smoke was drawn after them. What lets something through and lies before smoke is now drawn between the clouds, by distance,
+  as in the game. A fire behind a window of `suburbs-3`: 1,009 pixels differed on the PC, now one. See-through walls, as the water of a fountain in `suburbs-1`, are not part of this yet (82 pixels).
+- **A hill stuck out of a floor in `Compound`.** The ground is now left out part by part when it cannot be seen through the ways into its zone, and a way beside the eye no longer counts as the whole picture. 16,046 pixels
+  differed on the PC, now none.
+- **The check goes on when the player dies** (`do compare PLACES FROM`), behind the place where it happened.
 - **The measuring build crashed when a level changed**: a report read the names of objects that were gone. It is the build with phases, which is also the one that is played with at the moment.
 
 Differences that stay, and why: the red haze when the player is hurt, which fades between the two pictures; noise on television sets; far trees, hills and roofs that only ours shows; holes that only the game's picture has; smoke, fire and paint on walls behind glass and wire fences, as ours
