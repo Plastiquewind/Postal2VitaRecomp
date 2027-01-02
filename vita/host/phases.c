@@ -250,7 +250,14 @@ void phases_command(const char *command)
 #ifdef WORLD_TEST
     if (!strncmp(command, "loud ", 5)) { learns_loud = atoi(command + 5); return; }
     if (!strncmp(command, "learn ", 6)) { extern int world_test_learn_every; world_test_learn_every = atoi(command + 6); return; }
-    if (!strncmp(command, "compare ", 8)) { extern void survey_compare(int, int); int places = 0, from = 0; sscanf(command + 8, "%d %d", &places, &from); survey_compare(places, from); return; }     /* survey.c */
+    if (!strncmp(command, "compare ", 8)) {                     /* places, the first one, and if wanted only those around X Y within so much */
+        extern void survey_compare(int, int, const float *);
+        int places = 0, from = 0;
+        float around[3] = {0, 0, 0};
+        sscanf(command + 8, "%d %d %f %f %f", &places, &from, &around[0], &around[1], &around[2]);
+        survey_compare(places, from, around);
+        return;
+    }
     if (!strncmp(command, "poses ", 6)) { extern int world_test_poses; world_test_poses = atoi(command + 6); return; }
 #endif
     if (!strncmp(command, "trial ", 6)) { trial = atoi(command + 6); return; }

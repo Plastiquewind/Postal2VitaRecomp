@@ -13,7 +13,7 @@ void phases_way(int ours);                  /* phases.c */
 void gpu_keep(int which);                   /* gxm.c */
 uint32_t gpu_kept_differ(uint32_t box[4]);
 void gpu_kept_write(uint32_t number);
-void survey_compare(int places, int from);
+void survey_compare(int places, int from, const float *around);
 #endif
 
 #if defined(PHASES) || !defined(__vita__)
@@ -183,13 +183,14 @@ static void tour_go(const float *to, int view)
     phases_go(text);
 }
 /* Places of the level between which people walk, each as far as possible from those before; the first is where the player stands. */
+static float only[3];                       /* the check of pictures looks only at places around the first two, this far away; 0: everywhere */
 static uint32_t find_stops(float (*stop)[3], uint32_t wanted, uint32_t *there)
 {
     const uint32_t n = actors();
     float (*const places)[4] = calloc(n, sizeof *places);      /* and how far from the nearest stop, squared */
     uint32_t count = 0, stops = 0;
     memcpy(stop[stops++], GPTR(pawn + PLACE), 12);
-    for (uint32_t i = 0; places && i < n; ++i) if (actor(i) && is_a(actor(i), "PathNode")) { memcpy(places[count], GPTR(actor(i) + PLACE), 12); places[count++][3] = 1e30f; }
+    for (uint32_t i = 0; places && i < n; ++i) if (actor(i) && is_a(actor(i), only[2] > 0 ? "NavigationPoint" : "PathNode")) { memcpy(places[count], GPTR(actor(i) + PLACE), 12); places[count++][3] = 1e30f; }
     for (uint32_t i = 0; places && i < n; ++i) {                /* not near the ways out: they load another level */
         if (!actor(i) || !is_a(actor(i), "Teleporter")) continue;
         const float *const out = (const float *)GPTR(actor(i) + PLACE);
@@ -201,6 +202,10 @@ static uint32_t find_stops(float (*stop)[3], uint32_t wanted, uint32_t *there)
             const float x = places[k][0] - out[0], y = places[k][1] - out[1], z = places[k][2] - out[2];
             if (x * x + y * y + z * z < apart * apart) memcpy(places[k], places[--count], 16); else ++k;
         }
+    }
+    for (uint32_t k = 0; only[2] > 0 && k < count;) {
+        const float x = places[k][0] - only[0], y = places[k][1] - only[1];
+        if (x * x + y * y > only[2] * only[2]) memcpy(places[k], places[--count], 16); else ++k;
     }
     while (stops < wanted && count) {
         uint32_t best = 0;
@@ -278,7 +283,7 @@ enum { PLACES_MOST = 400, WAYS = 4, LEARN = 34, HOLD = 7, KEPT = 120 };
 static int compare;
 static uint32_t compare_from;                /* the first place to look at: a check goes on behind the place where the player died */
 static int compare_began;
-void survey_compare(int places, int from) { compare = places; compare_from = from > 0 ? (uint32_t)from : 0; }
+void survey_compare(int places, int from, const float *around) { compare = places; compare_from = from > 0 ? (uint32_t)from : 0; memcpy(only, around, sizeof only); }
 static void pause_game(int yes)
 {
     static uint32_t pauser, info;

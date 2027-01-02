@@ -1277,7 +1277,7 @@ static void gpu_draw_untimed(const d3d_state *s, const d3d_draw *d)
     const void *indices = running;
     if (d->index) {
         uint32_t from = d->first * d->index_size, size = corners * d->index_size;
-        if (d->vertices) {
+        if (d->vertices || !s->indices) {               /* not in a buffer: sorted for this picture (world_test.c) */
             void *p = ring_new(size);
             if (!p) return;
             memcpy(p, (const uint8_t *)d->index + from, size);

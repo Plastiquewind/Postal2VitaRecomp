@@ -1555,7 +1555,7 @@ It finds only what the two show differently: a hole that the graphics chip makes
 | `suburbs-3`, 440 | 13 differ | 9 differ, before windows before smoke were fixed |
 | `suburbs-1`, 440 | | 6 differ |
 | `Estates`, 440 | | 20 differ |
-| `library1`, 320 | 14 differ | 12 differ |
+| `library1`, 320 | 14 differ | 12, then 3 differ |
 | `slaughterhouse`, 320 | 14 differ, before the missing walls and the order of gratings | 5 differ, at most 261 pixels |
 | `Industry`, 320 | 23 differ | |
 | `Greenbelt1`, 320 | 21 differ, before the frames of glass doors | |
@@ -1563,6 +1563,18 @@ It finds only what the two show differently: a hole that the graphics chip makes
 | `underhub`, 320 | 10 differ; the three largest are holes in the game's picture | |
 | `Hospital`, 250: ways out end the check many times | 7 differ, before switched materials | |
 | `LowerParadise`, 152: ways out end the check many times | 10 differ, before the floor | |
+| `suburbs-3`, 440, again | 9 differ | 9 differ |
+| `suburbs-3`, 800: all 200 places within 2800 units of the trailer | 3 differ, all of them noise on a television set | |
+| `rwsblock`, 320 | 31 differ | 22 differ |
+| `library2`, 320 | 17 differ | |
+| `Gayfish`, 320 | 42 differ | 19 differ, at most 1,139 pixels |
+| `Greenbelt2`, 320 | 30 differ, before the holes in the ground | |
+| `Highlands`, 320 | 18 differ | |
+| `WestMall`, 320 | 24 differ; the largest is a cage of wire seen through others, not explained | |
+| `suburbs-4`, 320 | 9 differ, before the flags | |
+| `VincesHouse`, 320 | 15 differ; the largest is noise on a television set | |
+| `parade`, 320 | 0 differ | |
+| `Industry2`, 320 | 32 differ; the largest are buildings that only ours shows | |
 
 What was wrong, and what was done:
 
@@ -1616,18 +1628,27 @@ What was wrong, and what was done:
 - **See-through triangles beside the eye were drawn twice**, once by the chip and once by `draw_cut`. Found by reading the code; they are left to the chip now. It was first taken for the cause of the next
   point, but the view was the same afterwards.
 - **An orange light hung in the doorways of `library1`** (up to 53,725 of 130,560 pixels on the Vita; the PC does not show it). A roof window throws its light with a projector, and ours drew that light also on the invisible
-  surfaces that mark the ways between two zones. Three such surfaces get it. They are left out now.
+  surfaces that mark the ways between two zones. Three such surfaces get it. They are left out now, and the light is gone on the Vita too.
 - **A floor in `LowerParadise` was missing** (11,096 pixels on the Vita, 53,149 on the PC; 85 on the PC now). A part of the walls is left out when nearly all its triangles lie in walls that are never drawn, and an invisible
   wall lay in the very plane of the floor. Now a triangle that belongs to a wall that is drawn speaks against that. Nine other levels had lost one part each in this way: `CowPasture`, `ElephantPreserve`, `Industry`,
   `Industry2`, `MilitaryBase2`, `parade`, `parcelcenter`, `suburbs-3` (above the counter of the arcade) and `WestMall`.
 - **See-through walls were drawn in no order of distance.** Gratings write their depth, so a near one hid the one behind it. They come farthest first now: gratings on a ceiling of `slaughterhouse` 2,236 pixels before, now none.
 - **The frame of a glass door lay under the glass beside it.** The game draws an object whole when its turn on the list of see-through things comes, and some solid objects are on that list as well. Ours does the same now, with
   the game's own mark. A door of `Greenbelt1`: 5,461 pixels on the PC, now none.
+- **Holes in the ground of `Greenbelt2`.** A window to the sky lies in the very plane of a flat part of the ground, and 172 triangles of the ground were left out as parts of it. Only walls are asked now. 30,064 of 518,400 pixels
+  of a view differed on the PC, now none.
+- **Half of the glass doors in `Gayfish` were too clear.** The game sorts the triangles of a see-through mesh anew for each picture, by the farthest corner of each from the eye, farthest first. Ours kept the order of the picture in
+  which it had learnt the mesh. Both sides of such a pane write their depth, so seen from behind the near side hid the far one. Ours sorts them too now (`farthest_triangles_first`), for up to 256 triangles. Two doors: 79,487 and
+  50,176 pixels on the PC, now none. What the sorting costs on the Vita was not measured.
+- **Flags were missing** in `suburbs-4`. Their mesh has no bones but all its corners for each moment, and ours left out everything that is not posed by bones. The game's own code draws them now, in front of the smoke. 1,558 and
+  1,287 pixels on the PC, now none.
+- **Objects had too few lamps.** The limit that an actor has counts only for meshes with bones; boxes in `WestMall` with a limit of 4 had 8 lamps in the game.
+- **The pole of a curtain lay over the cloth** in `rwsblock`. Within one object the game draws the solid parts first. 1,550 pixels on the PC, now none.
 - **The check left the level** through ways out that are wide, and compared another one. It keeps farther away from them, and ends when the level changes.
 - **The measuring build crashed when a level changed**: a report read the names of objects that were gone. It is the build with phases, which is also the one that is played with at the moment.
 
 Differences that stay, and why: the red haze when the player is hurt, which fades between the two pictures; noise on television sets; far trees, hills and roofs that only ours shows; holes that only the game's picture has; and paint on walls behind glass and wire fences, as ours
-draws it after everything else.
+draws it after everything else. Light thrown on a wire fence also brightens what was drawn before the fence and is seen through its holes; in ours that is everything, in the game only some of it (a gate in `WestMall`, about 4,000 pixels on the PC).
 
 The facade and the rack are right on the console too (0 pixels differ). An invisible wall that was seen in a house beside the trailer fits the first cause, but the spot itself was not found.
 Not explained: a face that is darker in ours in one view, and glasses that only ours shows on one man.
