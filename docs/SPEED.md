@@ -1613,8 +1613,10 @@ What was wrong, and what was done:
   PC, now none. This is another cause that would fit the invisible wall beside the trailer.
 - **Walls kept their old material when the level's script switched it.** In `Hospital` the walls get bloody with the Dude's head injury; ours stayed clean (up to 12,265 of 130,560 pixels on the Vita). The level is now gathered
   anew after such a switch (`world_test_switches`). On the PC, with all 27 switches of the level moved on during play (`P2_SWITCH=FRAME`), no pixel differs. How long the game stands still for it on the Vita was not measured.
-- **See-through triangles beside the eye were drawn twice**, once by the chip and once by `draw_cut`. Found by reading the code; they are left to the chip now. It was first taken for the cause of an orange light that only
-  ours shows in `library1` (up to 53,725 of 130,560 pixels), but that view was the same afterwards, so the light is not explained yet. The PC does not show it.
+- **See-through triangles beside the eye were drawn twice**, once by the chip and once by `draw_cut`. Found by reading the code; they are left to the chip now. It was first taken for the cause of the next
+  point, but the view was the same afterwards.
+- **An orange light hung in the doorways of `library1`** (up to 53,725 of 130,560 pixels on the Vita; the PC does not show it). A roof window throws its light with a projector, and ours drew that light also on the invisible
+  surfaces that mark the ways between two zones. Three such surfaces get it. They are left out now.
 - **A floor in `LowerParadise` was missing** (11,096 pixels on the Vita, 53,149 on the PC; 85 on the PC now). A part of the walls is left out when nearly all its triangles lie in walls that are never drawn, and an invisible
   wall lay in the very plane of the floor. Now a triangle that belongs to a wall that is drawn speaks against that. Nine other levels had lost one part each in this way: `CowPasture`, `ElephantPreserve`, `Industry`,
   `Industry2`, `MilitaryBase2`, `parade`, `parcelcenter`, `suburbs-3` (above the counter of the arcade) and `WestMall`.

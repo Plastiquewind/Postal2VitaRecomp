@@ -2486,6 +2486,11 @@ static void marks_on_walls(uint32_t scene, uint32_t to, const world_camera *c, u
         const uint32_t node = MEM32(model + 0x58) + 0x90 * wall_marked[i].node;
         if (!marks_left(node + NODE_MARKS, 16, 0x98227D65u)) { wall_marked[i--] = wall_marked[--walls_marked]; continue; }
         if (MEM32(node + 0x7C) == UINT32_MAX || !ball_in_view(c, (const float *)GPTR(node + 0x44))) continue;
+        /* The ways between two zones and invisible walls get notes too: the light of a roof window hung in the doorways of library1. */
+        if (MEM32(MEM32(model + 0x98) + (MEM32(node + 0x34) << 6) + 4) & (NEVER_DRAWN | PORTAL)) continue;
+#ifndef __vita__
+        if (getenv("P2_WHO")) host_log("WHO marked wall %u flags %08X, ball %.0f %.0f %.0f %.0f, corners %u, marks %u cut %d\n", (unsigned)wall_marked[i].node, (unsigned)MEM32(MEM32(model + 0x98) + (MEM32(node + 0x34) << 6) + 4), (double)MEMF(node + 0x44), (double)MEMF(node + 0x48), (double)MEMF(node + 0x4C), (double)MEMF(node + 0x50), MEM8(node + 0x6E), (unsigned)MEM32(node + NODE_MARKS + 4), (int)MEM32(MEM32(node + NODE_MARKS) + 8));
+#endif
         for (uint32_t k = 0; k < MEM32(node + NODE_MARKS + 4); ++k) {
             const uint32_t mark = MEM32(node + NODE_MARKS) + 16 * k, cut = (int32_t)MEM32(mark + 8) > 0, section = MEM32(node + 0x78);
             const uint32_t triangles = cut ? MEM32(mark + 8) - 2 : MEM8(node + 0x6E) - 2u;
