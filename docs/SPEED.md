@@ -1553,7 +1553,16 @@ It finds only what the two show differently: a hole that the graphics chip makes
 | `Brewery`, 137: the player dies in a fight | 11 differ, before smoke and the number of people were fixed | 24 of 437; from place 59 on the game's map page covered most of the picture, so those places were hardly checked |
 | `Compound`, 176: the player dies in a fight | 22 differ, before smoke was fixed | 8 of 440, before the ground and the hidden people below were fixed |
 | `suburbs-3`, 440 | 13 differ | 9 differ, before windows before smoke were fixed |
-| `suburbs-1`, 440 | | 6 differ, with all that is below |
+| `suburbs-1`, 440 | | 6 differ |
+| `Estates`, 440 | | 20 differ |
+| `library1`, 320 | 14 differ | 12 differ |
+| `slaughterhouse`, 320 | 14 differ, before the missing walls and the order of gratings | 5 differ, at most 261 pixels |
+| `Industry`, 320 | 23 differ | |
+| `Greenbelt1`, 320 | 21 differ, before the frames of glass doors | |
+| `forest`, 320 | 0 differ | |
+| `underhub`, 320 | 10 differ; the three largest are holes in the game's picture | |
+| `Hospital`, 250: ways out end the check many times | 7 differ, before switched materials | |
+| `LowerParadise`, 152: ways out end the check many times | 10 differ, before the floor | |
 
 What was wrong, and what was done:
 
@@ -1599,10 +1608,24 @@ What was wrong, and what was done:
 - **A hill stuck out of a floor in `Compound`.** The ground is now left out part by part when it cannot be seen through the ways into its zone, and a way beside the eye no longer counts as the whole picture. 16,046 pixels
   differed on the PC, now none.
 - **The check goes on when the player dies** (`do compare PLACES FROM`), behind the place where it happened.
+- **Walls were missing in every picture.** While the engine shows the whole level, in which ours gathers it, it leaves out some walls: 20 of 3,924 in `slaughterhouse`, 10 of 5,349 in `suburbs-3`. Beside a roller door
+  one saw the bright blue wall that holds the sky. They are now taken from the level's own list of walls (`add_walls`), and with `P2_WALLS=1` the PC build lists what is still missing. 13,056 pixels of that view differed on the
+  PC, now none. This is another cause that would fit the invisible wall beside the trailer.
+- **Walls kept their old material when the level's script switched it.** In `Hospital` the walls get bloody with the Dude's head injury; ours stayed clean (up to 12,265 of 130,560 pixels on the Vita). The level is now gathered
+  anew after such a switch (`world_test_switches`). On the PC, with all 27 switches of the level moved on during play (`P2_SWITCH=FRAME`), no pixel differs. How long the game stands still for it on the Vita was not measured.
+- **See-through triangles beside the eye were drawn twice**, once by the chip and once by `draw_cut`. Found by reading the code; they are left to the chip now. It was first taken for the cause of an orange light that only
+  ours shows in `library1` (up to 53,725 of 130,560 pixels), but that view was the same afterwards, so the light is not explained yet. The PC does not show it.
+- **A floor in `LowerParadise` was missing** (11,096 pixels on the Vita, 53,149 on the PC; 85 on the PC now). A part of the walls is left out when nearly all its triangles lie in walls that are never drawn, and an invisible
+  wall lay in the very plane of the floor. Now a triangle that belongs to a wall that is drawn speaks against that. Nine other levels had lost one part each in this way: `CowPasture`, `ElephantPreserve`, `Industry`,
+  `Industry2`, `MilitaryBase2`, `parade`, `parcelcenter`, `suburbs-3` (above the counter of the arcade) and `WestMall`.
+- **See-through walls were drawn in no order of distance.** Gratings write their depth, so a near one hid the one behind it. They come farthest first now: gratings on a ceiling of `slaughterhouse` 2,236 pixels before, now none.
+- **The frame of a glass door lay under the glass beside it.** The game draws an object whole when its turn on the list of see-through things comes, and some solid objects are on that list as well. Ours does the same now, with
+  the game's own mark. A door of `Greenbelt1`: 5,461 pixels on the PC, now none.
+- **The check left the level** through ways out that are wide, and compared another one. It keeps farther away from them, and ends when the level changes.
 - **The measuring build crashed when a level changed**: a report read the names of objects that were gone. It is the build with phases, which is also the one that is played with at the moment.
 
-Differences that stay, and why: the red haze when the player is hurt, which fades between the two pictures; noise on television sets; far trees, hills and roofs that only ours shows; holes that only the game's picture has; smoke, fire and paint on walls behind glass and wire fences, as ours
-draws them after everything else; and the frames of some shop doors, which the game draws over glass that is nearer.
+Differences that stay, and why: the red haze when the player is hurt, which fades between the two pictures; noise on television sets; far trees, hills and roofs that only ours shows; holes that only the game's picture has; and paint on walls behind glass and wire fences, as ours
+draws it after everything else.
 
 The facade and the rack are right on the console too (0 pixels differ). An invisible wall that was seen in a house beside the trailer fits the first cause, but the spot itself was not found.
 Not explained: a face that is darker in ours in one view, and glasses that only ours shows on one man.

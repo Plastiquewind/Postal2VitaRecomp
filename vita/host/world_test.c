@@ -889,6 +889,19 @@ static int made_from(const float (*c)[3], uint32_t model, uint32_t node)
     }
     return 1;
 }
+/* Whether a triangle that lies in a wall that is never drawn, with a ball of that size, belongs to one that is. An invisible wall lay in the very floor of a room of LowerParadise,
+ * and the floor was left out with it. */
+static int on_a_drawn_wall(const float (*c)[3], uint32_t model, float least)
+{
+    const uint32_t nodes = MEM32(model + 0x58), count = MEM32(model + 0x5C), surfaces = MEM32(model + 0x98);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t node = nodes + i * 0x90;
+        if (!MEM8(node + 0x6E) || MEM32(surfaces + (MEM32(node + 0x34) << 6) + 4) & NEVER_DRAWN || !lies_in(c, GPTR(node), GPTR(node + 0x44))) continue;
+        /* A larger wall counts if the triangle is made from it: the walls beside some doors reach a little into a way between zones, which is never drawn. */
+        if (MEMF(node + 0x50) <= least || made_from(c, model, node)) return 1;
+    }
+    return 0;
+}
 static void leave_out_unseen(uint32_t model)
 {
     static float flat[8192][8];
@@ -949,7 +962,7 @@ static void leave_out_unseen(uint32_t model)
                 if (a * a + b * b + d * d > f[7] * f[7]) continue;
                 int on = 1;
                 for (int q = 0; q < 3; ++q) on &= fabsf(c[q][0] * f[0] + c[q][1] * f[1] + c[q][2] * f[2] - f[3]) < .5f;
-                if (on) { ++hit[p->section]; break; }
+                if (on) { hit[p->section] += !on_a_drawn_wall((const float (*)[3])c, model, f[7]); break; }
             }
         }
     }
@@ -993,13 +1006,7 @@ static void leave_out_unseen(uint32_t model)
             for (uint32_t i = 0; i < 3; ++i) memcpy(c[i], corner(p, three[i]), 12);
             for (uint32_t i = 0; i < m; ++i) if (flat[close[i]][7] < least && lies_in((const float (*)[3])c, flat[close[i]], flat[close[i]] + 4)) least = flat[close[i]][7];
             if (least == 1e30f) continue;
-            int drawn = 0;
-            for (uint32_t i = 0; i < count && !drawn; ++i) {
-                const uint32_t node = nodes + i * 0x90;
-                if (!MEM8(node + 0x6E) || MEM32(surfaces + (MEM32(node + 0x34) << 6) + 4) & NEVER_DRAWN || !lies_in((const float (*)[3])c, GPTR(node), GPTR(node + 0x44))) continue;
-                /* A larger wall counts if the triangle is made from it: the walls beside some doors reach a little into a way between zones, which is never drawn. */
-                drawn = MEMF(node + 0x50) <= least || made_from((const float (*)[3])c, model, node);
-            }
+            const int drawn = on_a_drawn_wall((const float (*)[3])c, model, least);
 #ifndef __vita__
             if (!drawn && getenv("P2_ZONES")) host_log("SINGLE %.0f %.0f %.0f | %.0f %.0f %.0f | %.0f %.0f %.0f, least %.0f\n", (double)c[0][0], (double)c[0][1], (double)c[0][2], (double)c[1][0], (double)c[1][1], (double)c[1][2],
                                                        (double)c[2][0], (double)c[2][1], (double)c[2][2], (double)least);
@@ -2687,6 +2694,18 @@ static uint32_t smoke_find(uint32_t scene, const world_camera *c)
     for (uint32_t i = 1; i < n; ++i) { uint32_t k = i; for (x = smoke[i]; k && smoke[k - 1].far < x.far; --k) smoke[k] = smoke[k - 1]; smoke[k] = x; }
     return n;
 }
+/* For the picture check: what smoke, fire and sprites ours has just drawn. */
+static uint32_t last_puff[24], last_puffs;
+void world_test_tell_puffs(void);
+void world_test_tell_puffs(void)
+{
+    for (uint32_t i = 0; i < last_puffs; ++i) {
+        const uint32_t a = last_puff[i];
+        char name[64];
+        object_name(name, MEM32(a + 0x24));
+        host_log("PUFF %s %u type %u at %.0f %.0f %.0f, %u rooms\n", name, (unsigned)MEM32(a + 4), MEM8(a + DRAWN_AS), (double)MEMF(a + PLACE), (double)MEMF(a + PLACE + 4), (double)MEMF(a + PLACE + 8), (unsigned)MEM32(a + 0xB0));
+    }
+}
 void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
 {
     static uint32_t frames, drawn, most, lamps_added;
@@ -2731,6 +2750,7 @@ void world_test_particles(uint32_t scene, uint32_t to, const world_camera *c)
 #endif
     g_eax = eax; g_ecx = ecx; g_edx = edx;
     drawn += n; time += host_ticks_us() - began;
+    for (last_puffs = 0; last_puffs < n && last_puffs < 24; ++last_puffs) last_puff[last_puffs] = MEM32(smoke[last_puffs].record);
     if (n > most) most = n;
     if (++frames == 200) { host_log("WORLD particles: %u known, %u drawn a frame, at most %u, %u of %u glows, in %u us\n", (unsigned)puffs, (unsigned)(drawn / 200), (unsigned)most, (unsigned)(lamps_added / 200), (unsigned)lamp_glows, (unsigned)(time / 200)); frames = drawn = most = lamps_added = 0; time = 0; }
 }
@@ -3083,7 +3103,7 @@ int world_cuts = 1;                         /* "do cut 0": without */
 static uint32_t cuts, cut_looked;
 /* To read the corners out of the chip's memory took 3.3 us a triangle, 3 ms a frame. So each fixed piece keeps those of its large triangles here, in the level's place, from the
  * first time that it lies beside the eye. Small ones cannot reach from behind the eye into the picture: the eye keeps its distance from walls. */
-#define LARGE 24576u                        /* 864 KB */
+#define LARGE 49152u                        /* 1.7 MB; library1 looked at 28,880 in one picture */
 #define LARGE_EDGE 64.0f                    /* large */
 #define MIDDLE_EDGE 16.0f                   /* of middle size: matters only within a few metres, so those of far pieces need no room */
 typedef struct { int16_t at[3][3]; uint16_t number; } large_one;      /* the corners from the middle of the ball, in 1/32767 of its radius */

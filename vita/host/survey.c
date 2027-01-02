@@ -330,7 +330,7 @@ static void compare_frame(void)
         const uint32_t n = gpu_kept_differ(box);
         host_log("COMPARE %u.%u: %u pixels, %u %u to %u %u, at %.0f %.0f %.0f %u\n", (unsigned)(view / WAYS), (unsigned)(view % WAYS), (unsigned)n, (unsigned)box[0], (unsigned)box[1], (unsigned)box[2], (unsigned)box[3],
                  (double)p[0], (double)p[1], (double)p[2], (unsigned)(view % WAYS * 65536 / WAYS));
-        if (n > 60) { ++bad; world_test_tell_unknown = 1; if (kept < KEPT) { ++kept; gpu_kept_write(view); } }
+        if (n > 60) { extern void world_test_tell_puffs(void); ++bad; world_test_tell_unknown = 1; world_test_tell_puffs(); if (kept < KEPT) { ++kept; gpu_kept_write(view); } }
     }
 }
 #endif
